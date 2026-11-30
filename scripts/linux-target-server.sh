@@ -9,6 +9,7 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 default-jre-h
 sudo useradd -m -s /bin/bash cs-web
 echo 'cs-web:log in 1' | sudo chpasswd
 sudo install -d -m 700 -o cs-web -g cs-web /home/cs-web/.ssh
+sudo install -m 600 -o cs-web -g cs-web /dev/null /home/cs-web/.ssh/authorized_keys
 echo 'cs-web ALL=(ALL) ALL' | sudo tee /etc/sudoers.d/cs-web >/dev/null
 printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-cs.conf >/dev/null
 sudo systemctl restart ssh
