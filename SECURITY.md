@@ -65,5 +65,9 @@ they matter for your deployment.
   client shares one address and the throttle is shared too. Anyone can lock an account for ten minutes by failing.
 - **Outbound connections.** CertSmith connects to the addresses an administrator configures (devices, certificate
   authorities, DNS providers, the alert webhook) and, once a day, to `api.github.com` to look for a newer release.
+- **Linux servers.** A Linux target stores a login and, usually, a sudo password. Whoever controls CertSmith can do on
+  that server whatever the account's sudo allows, which with full sudo is everything. The target dialog can show sudo
+  rules limited to the exact commands and files a deployment needs. Commands are fixed and their arguments checked;
+  there is no field for a command of your own.
 - **Commands.** The local-files target can run a command after writing the files, only when the service is
   started with `CERTSMITH_ALLOW_COMMANDS=1`. The command runs as the service account, inside the service's sandbox.

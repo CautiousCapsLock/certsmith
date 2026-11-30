@@ -135,53 +135,19 @@ option's reload command) needs a new `CERTSMITH_ALLOW_REMOTE_COMMANDS`, document
 
 ## 4. Linux servers
 
-### 4.1 Connection and privilege
+Decided and built (2026-11-30), replacing the helper this plan first proposed: **nothing is installed on the
+server**. An ordinary account signs in over SSH (key or password) and uses sudo (with a password, which is stored
+encrypted, or without). Root login is not needed. Apache and Tomcat are supported; the servers must use systemd.
 
-SSH as a dedicated `certsmith` user with the generated key. On the host, one root-owned helper,
-`/usr/local/sbin/certsmith-install`, a short POSIX shell script that CertSmith ships (and shows with its SHA-256) and
-the admin installs once. Its actions are fixed: `check`, `discover`, `install <recipe>`, `rollback <recipe>`. The
-recipes it obeys (paths, owner, mode, test and reload commands) live on the host in `/etc/certsmith/recipes.d/`,
-root-owned; CertSmith generates them for copy and paste. Two ways to authorise it:
+- Every command is a fixed program with checked arguments. Secrets travel on standard input only.
+- Discover lists the certificates in use; the ticked ones are stored with the target.
+- Files are overwritten in place with `tee`, as the file's owner. A file of root is only written where every directory
+  leading to it belongs to root. Previous contents are kept in memory, read back after writing, and restored on failure.
+- The trade against the helper: the stored login can do whatever its sudo allows. The dialog shows exact sudo rules
+  (no wildcards) for those who want to limit it.
 
-```
-# /etc/sudoers.d/certsmith  (check with visudo -cf)
-Defaults:certsmith !requiretty, env_reset
-certsmith ALL=(root) NOPASSWD: /usr/local/sbin/certsmith-install
-```
-
-or a forced command on a root key (`restrict,command="/usr/local/sbin/certsmith-install --ssh"`) for hosts without
-sudo. Alpine uses `doas`. The help text warns against the common sudoers mistakes: wildcards (they match spaces),
-`tee`/`cp`/`install` with free arguments, `systemctl *`, `nginx -c *`.
-
-### 4.2 Deploy
-
-1. Connect, check the pinned host key; `helper check <recipe>` (version, recipe present, paths writable).
-2. `helper install <recipe>` with the bundle on stdin. For each file: back up to `<file>.certsmith-prev`, write a temp
-   file **in the same directory**, set owner and mode, `restorecon` on SELinux hosts, rename into place.
-3. Run the recipe's test (`nginx -t`); on failure restore and stop without reloading. Otherwise reload (not restart
-   where the service allows it).
-4. CertSmith probes each binding and compares the served leaf with the bundle; on a mismatch `helper rollback`.
-
-Default to **overwriting the files the service already uses** rather than editing its configuration: no config
-changes, no AppArmor surprises, and rollback is a file restore.
-
-### 4.3 Services (recipes are data)
-
-| Phase | Services |
-|---|---|
-| 1 | nginx, Apache httpd, Custom (file paths, format, owner and mode, test command, reload command) |
-| Later, on request | HAProxy (combined PEM), Postfix, Dovecot, Cockpit, Webmin, Grafana, GitLab, Tomcat and Java keystores, PostgreSQL, MySQL |
-| Detect and warn | Caddy, and anything with its own Let's Encrypt client switched on: it would overwrite our files |
-
-A recipe is `{files: [{path, format, owner, mode}], test, reload, verify, distro overrides, discover}`, with formats
-`cert`, `chain`, `fullchain`, `key`, `combined`, `pkcs12`. Adding a service is a table entry, not code.
-
-### 4.4 Discover
-
-Without privilege: running services, listening ports, readable configuration, and the **certificate** files it
-references (never keys), so the panel can say "example.com is served with a certificate expiring 12 December". With
-the helper: `nginx -T`, `apachectl -S`. Prefer these dump commands over parsing configuration by hand. The user ticks
-what to adopt; CertSmith produces the recipe file and the sudoers line.
+The earlier sections' generic bindings panel, step runner and `Target.State` were not needed for this and remain
+proposals. Statements elsewhere in this plan about a helper on Linux no longer apply.
 
 ## 5. Windows servers
 

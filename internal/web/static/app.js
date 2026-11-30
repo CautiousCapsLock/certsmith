@@ -1607,7 +1607,7 @@ function certForm(c) {
   });
 }
 
-const VENDOR_ORDER = ['Fortinet', 'Proxmox', 'Generic'];
+const VENDOR_ORDER = ['Fortinet', 'Proxmox', 'Linux server', 'Generic'];
 
 // Vendor drop-down, then the type for that vendor, then that type's form.
 function pluginForm(kinds, current, extra, opts) {
@@ -1658,12 +1658,17 @@ function pluginForm(kinds, current, extra, opts) {
       form.ztna = panel;
       anchor.after(panel.node);
     }
-    if (form.by.private_key) form.by.private_key.wrap.after(sshKeyPanel(form));
+    if (form.by.private_key) form.by.private_key.wrap.append(sshKeyPanel(form));
+    if (d.discover && form.by.bindings) {
+      const panel = bindingsPanel(form, kindSel.value, current, opts);
+      form.ztna = panel; // looked at again after a passing test
+      form.by.verify.wrap.before(panel.node);
+    }
     // Test connection sits right under the address and the token: they are all it needs, and a pass
     // goes on to show what the device offers (see afterTest)
     if (opts.testBlock) {
       const block = opts.testBlock, btn = opts.testBtn, msg = opts.testMsg;
-      const secret = d.fields.find(f => f.type === 'password' && f.secret && form.by[f.key]);
+      const secret = d.fields.find(f => f.type === 'password' && f.secret && !f.show_if && form.by[f.key]);
       if (d.kind === 'watch') {
         block.style.display = 'none'; // nothing to test
       } else if (secret) {
@@ -1927,28 +1932,83 @@ function confirmHostKey(info, previousPin) {
   });
 }
 
-// Setting up a Linux server: make the key, then show what its administrator runs there. Replacing the key
-// of a saved target means running the setup on the server again, so that is said before it is done.
+// Makes the key for a server reached over SSH and shows the one line the server needs. Replacing the key of
+// a saved target means adding the new line on the server, so that is said before it is done.
 function sshKeyPanel(form) {
   const out = h('div', {});
   const btn = h('button', { type: 'button', class: 'btn', onclick: e => submit(e.target, async () => {
-    if (form.by.private_key.get() && !confirm('Replace the key? The setup command has to be run on the server again with the new one.')) return;
+    if (form.by.private_key.get() && !confirm('Replace the key? The new one has to be added on the server before it works.')) return;
     const r = await api('POST', '/api/ssh-key');
     form.by.private_key.input.value = r.private_key;
     form.by.private_key.input.dispatchEvent(new Event('input'));
-    const url = new URL('certsmith-install.sh', location.href).href;
     out.replaceChildren(
-      h('p', { class: 'help' }, 'Run these on the server, as root. Copy them now: this key is not shown again (a new one can be made at any time). If the server cannot verify this page\'s certificate, copy the script over another way; do not skip the checksum.'),
-      h('pre', { class: 'acmelog' },
-        'curl -fsSO ' + url + '\n' +
-        "echo '" + r.helper_sha256 + "  certsmith-install.sh' | sha256sum -c - &&\n" +
-        "  sh certsmith-install.sh setup --key '" + r.public_key + "'\n\n" +
-        '# what the server has\ncertsmith-install find\n\n' +
-        '# approve what CertSmith may manage, for example\n' +
-        'certsmith-install approve web --type apache --cert /etc/ssl/certs/web.pem --key /etc/ssl/private/web.key\n' +
-        'certsmith-install approve app --type tomcat --unit tomcat10 --keystore /etc/tomcat10/ssl.p12 --password-file /root/tomcat-ssl.pass'));
+      h('p', { class: 'help' }, 'Add this line to ~/.ssh/authorized_keys of the account on the server. Copy it now: it is not shown again (a new key can be made at any time). Putting from="ADDRESS",restrict and a space before it limits it to this server and to running commands.'),
+      h('pre', { class: 'acmelog' }, r.public_key));
   }) }, 'Generate key');
-  return h('div', { class: 'field' }, btn, out);
+  return h('div', {}, btn, out);
+}
+
+// What a Linux server uses certificates for: read from the server, ticked here, stored with the target in
+// the hidden "bindings" setting. Nothing is replaced unless it is ticked.
+function bindingsPanel(form, kind, current, opts) {
+  let chosen = new Map();
+  try { for (const b of JSON.parse(form.by.bindings.get() || '[]')) chosen.set(b.id, b); } catch (_) { /* chosen again */ }
+  const save = () => { form.by.bindings.input.value = chosen.size ? JSON.stringify([...chosen.values()]) : ''; };
+  const out = h('div'), note = h('div', { class: 'help' });
+  const gone = b => h('label', { class: 'chk' }, (() => {
+    const cb = h('input', { type: 'checkbox' }); cb.checked = true;
+    cb.addEventListener('change', () => { if (cb.checked) chosen.set(b.id, b); else chosen.delete(b.id); save(); });
+    return cb;
+  })(), h('span', {}, b.where));
+  const saved = () => { if (chosen.size) out.replaceChildren(h('div', { class: 'meta' }, 'Chosen:'), ...[...chosen.values()].map(gone)); };
+  const render = res => {
+    const domains = (opts.certDomains ? opts.certDomains() : []) || [];
+    const ids = new Set(), rules = h('pre', { class: 'acmelog' });
+    const ruleOf = new Map();
+    const paintRules = () => { rules.textContent = [...new Set([...chosen.keys()].flatMap(id => ruleOf.get(id) || []))].join('\n') || 'Tick a service first.'; };
+    const body = res.rows.map(r => {
+      const cb = h('input', { type: 'checkbox', 'aria-label': 'Replace the certificate of ' + r.where });
+      const warn = h('div', { class: 'err small' });
+      const v = r.value;
+      if (v) {
+        ids.add(v.id); ruleOf.set(v.id, r.rules || []);
+        cb.checked = chosen.has(v.id);
+        if (cb.checked) chosen.set(v.id, v); // what the server has now
+      } else { cb.disabled = true; }
+      const sync = () => {
+        if (v) { if (cb.checked) chosen.set(v.id, v); else chosen.delete(v.id); }
+        save(); paintRules();
+        warn.textContent = cb.checked && r.name && domains.length && !nameCovered(r.name, domains) ? 'The certificate chosen for this target does not cover ' + r.name + '.' : '';
+      };
+      cb.addEventListener('change', sync); sync();
+      return h('tr', {}, h('td', {}, cb),
+        h('td', {}, r.where, r.restart && v ? h('div', { class: 'meta' }, 'Tomcat is restarted: its applications are briefly unavailable') : null),
+        h('td', { class: 'mono' }, (r.files || []).map(f => h('div', {}, f))),
+        h('td', {}, r.subject || '-', r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
+    });
+    save(); paintRules();
+    out.replaceChildren(
+      h('div', { class: 'meta', style: 'margin:6px 0' }, (res.system || 'Linux') + ' · ' + res.rows.length + (res.rows.length === 1 ? ' certificate' : ' certificates') + ' found.'),
+      ...(res.notes || []).map(n => h('div', { class: 'help' }, n)),
+      res.rows.length ? h('table', { class: 'list ztna' }, h('thead', {}, h('tr', {}, ['', 'Service', 'Files', 'Certificate now'].map(x => h('th', {}, x)))), h('tbody', {}, body)) : null,
+      ...[...chosen.values()].filter(b => !ids.has(b.id)).map(b => h('div', {}, h('div', { class: 'err small' }, 'Chosen earlier but not found now:'), gone(b))),
+      h('details', { class: 'howto' }, h('summary', {}, 'Limit what this account may do with sudo (optional)'),
+        h('p', { class: 'help' }, 'An account with full sudo can do anything on the server. These rules allow only what deploying to the ticked services needs. Put them in a file made with visudo -f /etc/sudoers.d/certsmith and remove the account\'s other sudo rights. Finding certificates again then needs full sudo for a moment.'),
+        rules));
+  };
+  const btn = h('button', { type: 'button', class: 'btn' }, 'Find certificates');
+  const run = async () => {
+    btn.disabled = true; note.className = 'help'; note.textContent = 'Looking at the server…';
+    try {
+      const r = await api('POST', '/api/discover-target', { id: current.id || '', kind, config: form.read() });
+      note.textContent = ''; render(r.result);
+    } catch (e) { note.className = 'err small'; note.textContent = e.message; } finally { btn.disabled = false; }
+  };
+  btn.addEventListener('click', run);
+  saved();
+  return { run, node: h('div', { class: 'ztnapanel' }, h('div', { class: 'sect' }, 'Certificates on this server'),
+    h('p', { class: 'meta', style: 'margin:0 0 8px' }, 'Test connection looks at the server and lists them here (or press the button to look again). Tick the ones to replace with this certificate. Looking changes nothing.'),
+    btn, note, out) };
 }
 
 // The API calls page for one target: what was really sent to the device (newest first), and the
