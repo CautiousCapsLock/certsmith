@@ -97,7 +97,7 @@ Components
   Apache-2.0   github.com/gophercloud/gophercloud v1.14.1
   Apache-2.0   github.com/gophercloud/gophercloud/v2 v2.15.0
   Apache-2.0   github.com/gophercloud/utils/v2 v2.0.0-20260922174841-b4759ea0529b
-  BSD-2-Clause github.com/gorilla/websocket v1.5.3
+  BSD-2-Clause github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
   MPL-2.0      github.com/hashicorp/errwrap v1.0.0
   MPL-2.0      github.com/hashicorp/go-cleanhttp v0.5.2
   MPL-2.0      github.com/hashicorp/go-multierror v1.1.1
@@ -10087,7 +10087,7 @@ Apache License
 
 
 ================================================================================
-github.com/gorilla/websocket v1.5.3
+github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 Licence: BSD-2-Clause
 Source:  https://github.com/gorilla/websocket
 
