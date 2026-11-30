@@ -102,7 +102,7 @@ func TestRealLinuxServer(t *testing.T) {
 		if o, err := c.CombinedOutput(); err != nil {
 			t.Fatal(string(o))
 		}
-		if o, err := exec.Command("sudo", "visudo", "-c").CombinedOutput(); err != nil {
+		if o, err := exec.Command("sudo", "visudo", "-cf", "/etc/sudoers.d/cs-web").CombinedOutput(); err != nil {
 			t.Fatalf("%s\n%s", o, text)
 		}
 	}

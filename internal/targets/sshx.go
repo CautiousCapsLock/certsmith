@@ -315,6 +315,8 @@ func (s *sshHost) result(stdout *limitedBuffer, stderr *watchedBuffer, err error
 		switch {
 		case strings.Contains(low, "a password is required") || strings.Contains(low, "authentication is required"): // sudo, sudo-rs
 			msg = "sudo asks for a password on this server: choose that and enter it"
+		case strings.Contains(low, "incorrect password attempt") || strings.Contains(low, "incorrect authentication attempt"):
+			msg = "sudo did not accept the password"
 		case strings.Contains(low, "not in the sudoers") || strings.Contains(low, "not allowed to") || strings.Contains(low, "afraid i can't do that"):
 			msg = "sudo does not let " + s.user + " run this (" + msg + ")"
 		case strings.Contains(low, "terminal is required") || strings.Contains(low, "must have a tty"):
