@@ -313,9 +313,9 @@ func (s *sshHost) result(stdout *limitedBuffer, stderr *watchedBuffer, err error
 		msg := strings.Join(strings.Fields(strings.ReplaceAll(stderr.text(), "[certsmith] Password:", "")), " ")
 		low := strings.ToLower(msg)
 		switch {
-		case strings.Contains(low, "a password is required"):
+		case strings.Contains(low, "a password is required") || strings.Contains(low, "authentication is required"): // sudo, sudo-rs
 			msg = "sudo asks for a password on this server: choose that and enter it"
-		case strings.Contains(low, "not in the sudoers") || strings.Contains(low, "not allowed to"):
+		case strings.Contains(low, "not in the sudoers") || strings.Contains(low, "not allowed to") || strings.Contains(low, "afraid i can't do that"):
 			msg = "sudo does not let " + s.user + " run this (" + msg + ")"
 		case strings.Contains(low, "terminal is required") || strings.Contains(low, "must have a tty"):
 			msg = "sudo on this server insists on a terminal (requiretty), which cannot be given"

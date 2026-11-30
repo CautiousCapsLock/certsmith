@@ -79,6 +79,18 @@ func TestRealLinuxServer(t *testing.T) {
 		}
 	}
 
+	// what goes wrong with sudo is said, and a wrong password is not offered again
+	for want, change := range map[string]string{"did not accept the password": "password", "asks for a password": "none"} {
+		c := map[string]string{}
+		for k, v := range cfg {
+			c[k] = v
+		}
+		c["sudo"], c["sudo_password"] = change, "wrong"
+		if _, err := lt.Test(ctx, c); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+
 	// limited to the rules the dialog shows
 	rules := ""
 	for _, r := range rows {
@@ -95,6 +107,9 @@ func TestRealLinuxServer(t *testing.T) {
 		}
 	}
 	set(rules)
+	if msg, err := lt.Test(ctx, cfg); err != nil || !strings.Contains(msg, "limited") {
+		t.Errorf("%q %v", msg, err)
+	}
 	b, _ := realisticBundle(t)
 	if msg, err := lt.Deploy(ctx, cfg, b); err != nil {
 		t.Fatalf("with the limited rules: %q %v\n%s", msg, err, rules)
