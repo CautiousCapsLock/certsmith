@@ -113,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/{id}/calls", s.targetCalls)
 	mux.HandleFunc("POST /api/test-target", s.testTarget)
 	mux.HandleFunc("POST /api/discover-target", s.discoverTarget)
+	mux.HandleFunc("POST /api/ssh-key", s.audited("target.ssh_key", "", s.sshKey))
 	mux.HandleFunc("POST /api/probe", s.audited("endpoints.check", "", s.probe))
 
 	// No request body is larger than an uploaded certificate with its key, a few hundred KB.

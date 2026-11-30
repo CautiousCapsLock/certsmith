@@ -16,8 +16,8 @@ Dependabot pull requests target `main` and are merged there; bring them into `de
 
 1. Work on `dev`. Keep each commit to one concern, with the tests and documentation it needs.
 2. Before pushing: `gofmt -l .`, `go vet ./...`, `go test -race ./...`, `sh scripts/check-docs.sh`,
-   `sh scripts/check-private-addrs.sh`, `go run ./scripts/notices -check`, `sh scripts/test-install.sh` and
-   `sh scripts/test-get.sh` (the CI job runs the same).
+   `sh scripts/check-private-addrs.sh`, `go run ./scripts/notices -check`, `sh scripts/test-install.sh`,
+   `sh scripts/test-get.sh` and `sh scripts/test-linux-helper.sh` (the CI job runs the same).
 3. Push `dev`. Wait for CI to be green.
 
 ## A release

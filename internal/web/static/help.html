@@ -158,10 +158,21 @@
   <tr><td><strong>FortiManager</strong> and <strong>FortiAnalyzer</strong> (JSON-RPC)</td><td>Uploads the certificate, installs the issuing CAs and sets the certificate as the web administration certificate. The web service restarts when the change takes effect, so a dropped connection at that step is expected and is retried.</td><td>An API administrator (System Settings &rarr; Administrators) with Read-Write on System Settings and an RPC-permitted profile; token authentication needs 7.2.2 or later.</td></tr>
   <tr><td><strong>Proxmox VE</strong></td><td>Uploads the certificate and key for the node and restarts the web proxy.</td><td>An API token (<code>user@realm!tokenid=secret</code>) holding <code>Sys.Modify</code> on <code>/nodes/&lt;node&gt;</code>. The built-in <code>Administrator</code> role has it (<code>PVEAdmin</code> does not); a role holding only <code>Sys.Modify</code> is the tighter choice. The target dialog has the steps.</td></tr>
   <tr><td><strong>Webhook</strong></td><td>Sends an HTTP POST with the certificate details as JSON, for systems CertSmith has no plugin for. The private key is included only when that option is enabled.</td><td>An endpoint that accepts the POST. An optional Authorization header value can be set.</td></tr>
+  <tr><td><strong>Linux server</strong><br>Apache, Tomcat</td><td>Over SSH: replaces the certificate files, or Tomcat's keystore, of services the server's administrator approved, then reloads Apache or restarts Tomcat. If the service does not then serve the new certificate, the previous files are put back. Restarting Tomcat interrupts its applications for as long as they take to start.</td><td>The CertSmith helper on the server: see <a href="#linux">below</a>.</td></tr>
   <tr><td><strong>Local files</strong></td><td>Writes <code>fullchain.pem</code>, <code>cert.pem</code>, <code>chain.pem</code> and <code>key.pem</code> to a directory on this server, and can run a command afterwards (such as a service reload).</td><td>A writable directory. Running a command is switched off unless the server was started with <code>CERTSMITH_ALLOW_COMMANDS=1</code>.</td></tr>
   <tr><td><strong>Monitor only</strong></td><td>Watches a <code>host:port</code> and alerts on expiry or a wrong certificate. Deploys nothing.</td><td>Nothing.</td></tr>
   <tr><td><strong>This server</strong></td><td>Replaces the self-signed certificate on CertSmith's own web page. Set it up under <em>Settings &rarr; HTTPS certificate</em>.</td><td>A name for this server that is in the certificate.</td></tr>
 </table>
+
+<h3 id="linux">Setting up a Linux server</h3>
+<ol>
+  <li>In the Add target dialog choose <em>Linux server</em> and press <strong>Generate key</strong>. CertSmith makes an SSH key, keeps the private half, and shows the commands for the server.</li>
+  <li>Run them on the server as root. They install a helper, <code>certsmith-install</code>, and an account whose key can only run it. <code>setup --from ADDRESS</code> also ties the key to CertSmith's address.</li>
+  <li><code>certsmith-install find</code> lists the certificate settings of Apache and Tomcat. Approve each service with <code>certsmith-install approve</code>, giving the files it already uses. Services with only a certificate and key file get the chain in the certificate file; give <code>--chain</code> if the service has a separate chain file. The files must exist, must not be links (so not <code>/etc/letsencrypt/live</code>), and must be in directories that only root can change.</li>
+  <li>For a Tomcat keystore, put its password in a file that only root can read and give it as <code>--password-file</code>. The password never leaves the server. The keystore is written as PKCS#12, and <code>--alias</code> names the key in it.</li>
+  <li>Enter the ids under <em>Services</em> and press <strong>Test connection</strong>. Compare the host key fingerprint it shows with the one on the server before trusting it.</li>
+</ol>
+<p><code>certsmith-install remove ID</code> withdraws an approval and <code>certsmith-install uninstall</code> removes the helper, its account and its key.</p>
 
 <h3>Testing, trusting and the first deployment</h3>
 <ol>

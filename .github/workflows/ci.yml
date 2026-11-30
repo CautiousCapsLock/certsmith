@@ -44,6 +44,9 @@ jobs:
       - name: Online installer tests (sh and dash)
         run: sh scripts/test-get.sh
 
+      - name: Linux helper tests (sh and dash)
+        run: sh scripts/test-linux-helper.sh
+
       - name: Every option, flag and variable is documented
         run: sh scripts/check-docs.sh
 

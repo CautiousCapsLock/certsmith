@@ -775,6 +775,11 @@ func (e *Engine) deploy(ctx context.Context, id string) error {
 // certificate that could not be verified, it returns that certificate's details
 // so the user can decide whether to trust it. It returns nil for any other failure.
 func (e *Engine) UntrustedCert(ctx context.Context, kind string, cfg map[string]string, testErr error) *plugin.CertInfo {
+	var hk *plugin.HostKeyError
+	if errors.As(testErr, &hk) {
+		info := hk.Info
+		return &info
+	}
 	if !plugin.IsTLSTrustError(testErr) {
 		return nil
 	}

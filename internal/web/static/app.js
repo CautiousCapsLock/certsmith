@@ -541,7 +541,7 @@ const stamp = d => {
 
 // Did the device refuse this call? Its own account of the answer wins over the HTTP status, because
 // FortiManager and FortiAnalyzer answer HTTP 200 and put the real result inside.
-const callFailed = c => !!c.error || !c.status || (c.answer ? !!c.failed : c.status >= 400);
+const callFailed = c => c.proto === 'ssh' ? !!c.error || !!c.exit : !!c.error || !c.status || (c.answer ? !!c.failed : c.status >= 400);
 
 // Does this kind of target talk to a device over an API at all? (Files and monitor-only targets do not.)
 const usesAPI = kind => ((schema.targets.find(d => d.kind === kind) || {}).calls || []).some(d => d.method !== '-');
@@ -564,7 +564,7 @@ function callsPanel(t) {
   const paint = calls => {
     if (!calls.length) { box.textContent = 'Nothing has been sent to this device yet. Use Test connection or Deploy.'; return; }
     box.replaceChildren(...calls.map(c => {
-      const line = `${stamp(c.time)}  ${c.op.padEnd(6)}  ${c.detail || c.method + ' ' + c.path}  ->  ${c.status || 'no reply'}`
+      const line = `${stamp(c.time)}  ${c.op.padEnd(6)}  ${c.detail || c.method + ' ' + c.path}  ->  ${c.proto === 'ssh' ? (c.exit < 0 ? 'no reply' : c.exit ? 'exit ' + c.exit : 'ok') : c.status || 'no reply'}`
         + (c.answer ? '  ' + c.answer : '') + (c.error ? '  ' + c.error : '') + `  (${c.ms} ms)`;
       return h('div', { class: callFailed(c) ? 'bad' : '' }, line);
     }));
@@ -1658,6 +1658,7 @@ function pluginForm(kinds, current, extra, opts) {
       form.ztna = panel;
       anchor.after(panel.node);
     }
+    if (form.by.private_key) form.by.private_key.wrap.after(sshKeyPanel(form));
     // Test connection sits right under the address and the token: they are all it needs, and a pass
     // goes on to show what the device offers (see afterTest)
     if (opts.testBlock) {
@@ -1688,7 +1689,7 @@ function pluginForm(kinds, current, extra, opts) {
         const pin = form.by.pin_sha256.input.value.replace(/[:\s]/g, '').toLowerCase();
         trust.replaceChildren();
         if (!pin) return;
-        trust.append('Trusting the certificate this device presented (SHA-256 ' + pin.slice(0, 16) + '…) ',
+        trust.append((form.by.private_key ? 'Trusting the SSH host key this server presented (SHA-256 ' : 'Trusting the certificate this device presented (SHA-256 ') + pin.slice(0, 16) + '…) ',
           h('button', { type: 'button', class: 'linklike', onclick: () => { form.by.pin_sha256.input.value = ''; paint(); } }, 'Forget'));
       };
       form.paintTrust = paint;
@@ -1878,6 +1879,7 @@ function providerForm(p, authority) {
 
 // Asks whether to trust the certificate a device presented. Resolves true when confirmed.
 function confirmTrust(info, previousPin) {
+  if (info.kind === 'ssh') return confirmHostKey(info, previousPin);
   return new Promise(resolve => {
     const colon = fp => (fp.match(/.{1,2}/g) || []).join(':').toUpperCase();
     const prev = (previousPin || '').replace(/[:\s]/g, '').toLowerCase();
@@ -1904,6 +1906,51 @@ function confirmTrust(info, previousPin) {
   });
 }
 
+// The same for the host key of an SSH server: there is no name or issuer to judge by, only the key itself.
+function confirmHostKey(info, previousPin) {
+  return new Promise(resolve => {
+    const changed = !!(previousPin || '').trim();
+    const row = (k, v) => h('tr', {}, h('th', {}, k), h('td', {}, v));
+    const finish = ok => { bg.remove(); resolve(ok); };
+    const bg = h('div', { class: 'modal-bg top' }, h('div', { class: 'modal', role: 'alertdialog', 'aria-label': 'Trust this SSH host key?' },
+      h('h2', {}, changed ? 'This server is presenting a different host key' : "Trust this server's SSH host key?"),
+      h('div', { class: 'body' },
+        changed ? h('p', { class: 'err' }, 'It is not the key you trusted before. Only continue if the server was reinstalled or its host keys were replaced.')
+          : h('p', {}, 'The host key proves that this is the server you mean. Compare it with the one on the server before trusting it.'),
+        h('table', { class: 'kv' }, row('Address', info.endpoint), row('Key type', info.subject), row('Fingerprint', h('span', { class: 'mono fp' }, info.display))),
+        h('p', { class: 'meta' }, 'On the server, this prints the fingerprints of its host keys; one of them must be the one above:'),
+        h('pre', { class: 'acmelog' }, 'for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $k; done')),
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: () => finish(false) }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Trust this key'))));
+    document.getElementById('modal-root').append(bg);
+  });
+}
+
+// Setting up a Linux server: make the key, then show what its administrator runs there. Replacing the key
+// of a saved target means running the setup on the server again, so that is said before it is done.
+function sshKeyPanel(form) {
+  const out = h('div', {});
+  const btn = h('button', { type: 'button', class: 'btn', onclick: e => submit(e.target, async () => {
+    if (form.by.private_key.get() && !confirm('Replace the key? The setup command has to be run on the server again with the new one.')) return;
+    const r = await api('POST', '/api/ssh-key');
+    form.by.private_key.input.value = r.private_key;
+    form.by.private_key.input.dispatchEvent(new Event('input'));
+    const url = new URL('certsmith-install.sh', location.href).href;
+    out.replaceChildren(
+      h('p', { class: 'help' }, 'Run these on the server, as root. Copy them now: this key is not shown again (a new one can be made at any time). If the server cannot verify this page\'s certificate, copy the script over another way; do not skip the checksum.'),
+      h('pre', { class: 'acmelog' },
+        'curl -fsSO ' + url + '\n' +
+        "echo '" + r.helper_sha256 + "  certsmith-install.sh' | sha256sum -c - &&\n" +
+        "  sh certsmith-install.sh setup --key '" + r.public_key + "'\n\n" +
+        '# what the server has\ncertsmith-install find\n\n' +
+        '# approve what CertSmith may manage, for example\n' +
+        'certsmith-install approve web --type apache --cert /etc/ssl/certs/web.pem --key /etc/ssl/private/web.key\n' +
+        'certsmith-install approve app --type tomcat --unit tomcat10 --keystore /etc/tomcat10/ssl.p12 --password-file /root/tomcat-ssl.pass'));
+  }) }, 'Generate key');
+  return h('div', { class: 'field' }, btn, out);
+}
+
 // The API calls page for one target: what was really sent to the device (newest first), and the
 // plugin's own account of what each call is for. Bodies, tokens and keys are never recorded.
 // `pending` is the calls of a connection test on a target that is not saved yet.
@@ -1912,7 +1959,9 @@ function callsDialog(t, pending) {
   const desc = schema.targets.find(d => d.kind === kind) || { label: kind, calls: [] };
   const when = stamp;
   const opName = { test: 'Connection test', deploy: 'Deployment' };
-  const statusChip = c => !callFailed(c) ? chip(String(c.status), 'ok') : chip(c.status ? String(c.status) : 'no reply', 'bad');
+  const statusChip = c => c.proto === 'ssh'
+    ? (callFailed(c) ? chip(c.exit > 0 ? 'exit ' + c.exit : 'no reply', 'bad') : chip('ok', 'ok'))
+    : !callFailed(c) ? chip(String(c.status), 'ok') : chip(c.status ? String(c.status) : 'no reply', 'bad');
   const log = h('div', { class: 'callslog' }, h('div', { class: 'meta' }, 'Loading…'));
   const render = calls => {
     if (!calls.length) { log.replaceChildren(h('div', { class: 'meta' }, 'Nothing has been sent to this device yet. Run a connection test or a deployment and its requests appear here.')); return; }
@@ -2024,7 +2073,7 @@ function targetForm(t, presetCert, presetKind) {
             testMsg.textContent = 'Testing…';
             continue;
           }
-          testMsg.className = 'testmsg bad'; testMsg.textContent = '✗ Certificate not trusted';
+          testMsg.className = 'testmsg bad'; testMsg.textContent = err.data.untrusted.kind === 'ssh' ? '✗ Host key not trusted' : '✗ Certificate not trusted';
           return false;
         }
         testMsg.className = 'testmsg bad'; testMsg.textContent = '✗ ' + err.message;
@@ -2425,17 +2474,25 @@ function renderSettings() {
   return page;
 }
 
-// The Readme opens in front of the page, like the other dialogs, as wide as it needs to be. Clicking
-// outside it (or Close) closes it. Its text is the same page that is served as help.html, so there is
-// only one copy to keep right, and that page can still be opened on its own.
-async function openReadme() {
+// The Readme opens in a window of its own, so it can be kept beside the page while following it. Asking
+// again brings that window forward, where the reader left it. Only when the browser refuses to open a
+// window is the same text shown in a dialog of the page instead.
+let readmeWin = null;
+function openReadme() {
+  if (readmeWin && !readmeWin.closed) { readmeWin.focus(); return; }
+  readmeWin = window.open('help.html', 'certsmith-help', 'popup=yes,width=1000,height=820,resizable=yes,scrollbars=yes');
+  if (readmeWin) readmeWin.focus();
+  else readmeDialog();
+}
+
+async function readmeDialog() {
   let doc;
   try {
     const r = await fetch('help.html', { credentials: 'same-origin' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     doc = new DOMParser().parseFromString(await r.text(), 'text/html').querySelector('main.doc');
     if (!doc) throw new Error('no content');
-  } catch (e) { window.open('help.html', '_blank'); return; }
+  } catch (e) { toast('The Readme could not be opened: ' + e.message, true); return; }
   const h1 = doc.querySelector('h1'); if (h1) h1.remove();   // the dialog has its own title
   const sub = doc.querySelector('.sub'); if (sub) sub.remove();
   const body = h('div', { class: 'doc inpage' });
@@ -2449,8 +2506,6 @@ async function openReadme() {
     if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   modal('Readme', body, close => [
-    h('button', { class: 'btn', title: 'Open the Readme in a window of its own, to keep it beside the page',
-      onclick: () => window.open('help.html', 'certsmith-help', 'popup=yes,width=1000,height=820,resizable=yes,scrollbars=yes') }, 'Open in a separate window'),
     h('div', { class: 'grow' }),
     h('button', { class: 'btn primary', onclick: close }, 'Close')]);
   const m = document.querySelector('#modal-root .modal');

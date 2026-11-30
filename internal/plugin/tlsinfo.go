@@ -29,6 +29,10 @@ type CertInfo struct {
 	SelfSigned  bool      `json:"self_signed"`
 	Expired     bool      `json:"expired"`
 	Names       []string  `json:"names"`
+	// Kind is "ssh" when this is an SSH host key rather than a certificate: then only Endpoint,
+	// Fingerprint (hex, as it is stored), Display (as ssh-keygen prints it) and Subject (the key type) are set.
+	Kind    string `json:"kind,omitempty"`
+	Display string `json:"display,omitempty"`
 }
 
 // IsTLSTrustError reports whether err is a certificate verification failure

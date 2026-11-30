@@ -265,6 +265,10 @@ type APICall struct {
 	// not exist") inside. Failed marks a call the device refused whatever its HTTP status.
 	Answer string `json:"answer,omitempty"`
 	Failed bool   `json:"failed,omitempty"`
+	// Proto is "ssh" for a command run over SSH: Path is then the command, and Exit its exit status
+	// (-1 when it did not finish). Empty means an HTTP request.
+	Proto string `json:"proto,omitempty"`
+	Exit  int    `json:"exit,omitempty"`
 }
 
 type Event struct {
