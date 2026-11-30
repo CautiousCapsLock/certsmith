@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
 	"flag"
 	"fmt"
 	"os"
@@ -27,6 +28,22 @@ const output = "internal/web/static/THIRD_PARTY_NOTICES.txt"
 var allowed = map[string]bool{
 	"MIT": true, "Apache-2.0": true, "BSD-2-Clause": true, "BSD-3-Clause": true, "ISC": true, "MPL-2.0": true,
 }
+
+// accepted are modules published without their licence file, whose repositories do hold one. Each was
+// accepted by the maintainer (2026-11-30) at exactly this version: another version, or another module, stops
+// the check until a person has looked again. All seven repositories hold the same LICENSE, bundled here.
+var accepted = map[string]string{
+	"github.com/alibabacloud-go/alibabacloud-gateway-pop@v0.0.8": alibabaLicense,
+	"github.com/alibabacloud-go/darabonba-array@v0.1.0":          alibabaLicense,
+	"github.com/alibabacloud-go/darabonba-encode-util@v0.0.2":    alibabaLicense,
+	"github.com/alibabacloud-go/darabonba-map@v0.0.2":            alibabaLicense,
+	"github.com/alibabacloud-go/darabonba-signature-util@v0.0.7": alibabaLicense,
+	"github.com/alibabacloud-go/darabonba-string@v1.0.2":         alibabaLicense,
+	"github.com/alibabacloud-go/endpoint-util@v1.1.0":            alibabaLicense,
+}
+
+//go:embed alibabacloud-go-LICENSE.txt
+var alibabaLicense string
 
 type module struct {
 	Path, Version, Dir string
@@ -130,6 +147,11 @@ func read(m *module) error {
 		}
 	}
 	sort.Slice(m.Texts, func(i, j int) bool { return m.Texts[i].Name < m.Texts[j].Name })
+	if text := accepted[m.Path+"@"+m.Version]; len(m.Texts) == 0 && text != "" {
+		text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+		m.Texts = []licenseFile{{"LICENSE (from the repository)", text}}
+		m.License = classify(text)
+	}
 	if len(m.Texts) == 0 {
 		return fmt.Errorf("%s %s: no licence file found", m.Path, m.Version)
 	}
