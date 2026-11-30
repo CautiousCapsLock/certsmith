@@ -5,7 +5,7 @@
 set -eu
 [ "${CI:-}" = true ] || { echo "only for a CI runner" >&2; exit 1; }
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 tomcat10 openssh-server openssl >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 default-jre-headless tomcat10 openssh-server openssl >/dev/null
 sudo useradd -m -s /bin/bash cs-web
 echo 'cs-web:log in 1' | sudo chpasswd
 sudo install -d -m 700 -o cs-web -g cs-web /home/cs-web/.ssh
