@@ -44,6 +44,8 @@ type Settings struct {
 	// UpdateCheckDisabled turns off the daily look for a newer release. It is a "disabled" switch so
 	// that the zero value, which every existing installation has, means the check is on.
 	UpdateCheckDisabled bool `json:"update_check_disabled"`
+	// TestBuilds offers pre-releases as updates too.
+	TestBuilds bool `json:"test_builds"`
 
 	// TrustedProxies are the addresses or networks of reverse proxies in front of CertSmith. Only a
 	// connection from one of them is believed when it says which client it forwards (X-Forwarded-For).
@@ -217,6 +219,14 @@ type ProbeResult struct {
 	SelfSigned bool `json:"self_signed"`
 }
 
+// Login is a server login that several targets can use. Config holds the same settings a target has for
+// signing in, sealed the same way.
+type Login struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Config map[string]string `json:"config"`
+}
+
 type Target struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
@@ -313,6 +323,7 @@ type DB struct {
 	DNSProviders []DNSProvider        `json:"dns_providers"`
 	Certificates []Certificate        `json:"certificates"`
 	Targets      []Target             `json:"targets"`
+	Logins       []Login              `json:"logins,omitempty"`
 	Events       []Event              `json:"events"`
 	Audit        []AuditEntry         `json:"audit"`
 	Alerts       map[string]time.Time `json:"alerts"` // active alert key -> last sent

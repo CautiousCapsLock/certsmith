@@ -54,6 +54,7 @@ let me = '';         // signed-in user
 let users = [];      // all users (names only)
 let schema = null;   // plugin descriptors
 let view = 'overview';
+let canUpdate = false;
 let appVersion = '', updateInfo = null; // what the server says about this build and newer releases
 let modalOpen = false;
 
@@ -102,7 +103,8 @@ async function refresh(opts) {
     uiCert = res.ui_cert || {};
     appVersion = res.version || '';
     updateInfo = res.update || null;
-    for (const k of ['dns_providers', 'certificates', 'targets', 'events', 'pending_dns']) S[k] = S[k] || [];
+    canUpdate = !!res.can_update;
+    for (const k of ['dns_providers', 'certificates', 'targets', 'events', 'pending_dns', 'logins']) S[k] = S[k] || [];
     if (!schema) schema = await api('GET', '/api/schema');
     // never redraw the Settings page over changes that are not saved: the data is kept up to date, the boxes are left alone
     if (!modalOpen && !authing && !(opts && opts.background && userIsEditing()) && !(view === 'settings' && settingsUnsaved())) { render(); lastSig = sig; }
@@ -393,6 +395,50 @@ async function releaseNotesDialog(info) {
 }
 
 // A command to paste into a terminal: shown as text, selectable with one click, with a Copy button.
+// Updates CertSmith from the page: the user's own password, then the progress. The page loses its connection
+// while the service restarts, which is expected, and reloads once the new version answers.
+function updateDialog(version) {
+  const mine = fieldEl({ key: 'mine', label: 'Your password, to confirm', type: 'password', autocomplete: 'current-password' }, '');
+  const line = h('div', { class: 'meta', role: 'status', style: 'margin-top:10px' });
+  const from = appVersion;
+  let running = false;
+  const follow = async () => {
+    const started = Date.now();
+    while (Date.now() - started < 15 * 60 * 1000) {
+      await new Promise(r => setTimeout(r, 2000));
+      let r;
+      try {
+        const resp = await fetch('/api/update/status', { credentials: 'same-origin', headers: { 'X-Certsmith': '1' } });
+        if (resp.status === 401 || resp.status === 403) { location.reload(); return; } // it restarted, and asks to sign in again
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        r = await resp.json();
+      } catch (_) { line.textContent = 'CertSmith is restarting…'; continue; }
+      const st = r.status && r.status.version === version && new Date(r.status.time).getTime() > began ? r.status : null;
+      if (r.version !== from) { line.textContent = 'Updated to ' + plainVersion(r.version) + '. Reloading…'; setTimeout(() => location.reload(), 1200); return; }
+      if (st && st.state === 'failed') throw new Error('The update failed while ' + st.step + ': ' + st.message);
+      if (st && st.state === 'working') line.textContent = 'Now ' + st.step + '…';
+    }
+    throw new Error('The update did not finish in time. On the server, journalctl -u certsmith-update shows why.');
+  };
+  let began = 0;
+  modal('Update to version ' + plainVersion(version), h('div', {},
+    h('p', {}, 'The release is downloaded and its signature checked. Running work is ended, the data is backed up on this server, and CertSmith restarts: this page is away for about a minute. If the new version does not start, the previous one is put back.'),
+    mine.wrap, line),
+  close => [h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: () => { if (!running) close(); } }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: e => submit(e.target, async () => {
+      if (!mine.get()) throw new Error('Enter your own password to confirm');
+      running = true;
+      try {
+        // judged by this server's clock, so that an earlier update's outcome is not taken for this one's
+        const before = await api('GET', '/api/update/status');
+        began = before.status ? new Date(before.status.time).getTime() : 0;
+        await api('POST', '/api/update/apply', { version, confirm: mine.get() });
+        line.textContent = 'Starting…';
+        await follow();
+      } finally { running = false; }
+    }) }, 'Update now')]);
+}
+
 function commandBlock(text) {
   let timer;
   const btn = h('button', { type: 'button', class: 'btn small ghost copybtn', title: 'Copy the command to the clipboard' }, 'Copy');
@@ -1659,6 +1705,7 @@ function pluginForm(kinds, current, extra, opts) {
       anchor.after(panel.node);
     }
     if (form.by.private_key) form.by.private_key.wrap.append(sshKeyPanel(form));
+    if (form.by.login) loginPicker(form, d, current);
     if (d.discover && form.by.bindings) {
       const panel = bindingsPanel(form, kindSel.value, current, opts);
       form.ztna = panel; // looked at again after a passing test
@@ -1946,6 +1993,51 @@ function sshKeyPanel(form) {
       h('pre', { class: 'acmelog' }, r.public_key));
   }) }, 'Generate key');
   return h('div', {}, btn, out);
+}
+
+// Choosing a saved login, or entering one for this server alone.
+function loginPicker(form, d, current) {
+  const own = h('div', {});
+  form.by[d.shared_login[0]].wrap.before(own);
+  d.shared_login.forEach(k => own.append(form.by[k].wrap));
+  const sel = h('select', {}, h('option', { value: '' }, 'Enter a login for this server'),
+    (S.logins || []).map(l => h('option', { value: l.id }, l.name + ' (' + l.config.user + ')')));
+  sel.value = form.by.login.get();
+  const paint = () => { own.style.display = sel.value ? 'none' : ''; };
+  sel.addEventListener('change', () => { form.by.login.input.value = sel.value; paint(); });
+  own.append(h('button', { type: 'button', class: 'linklike', onclick: e => submit(e.target, async () => {
+    const name = prompt('Name for this login, so that other servers can use it:');
+    if (!name) return;
+    const config = Object.fromEntries(d.shared_login.map(k => [k, form.by[k].get()]));
+    const r = await api('POST', '/api/logins', { name, config, from_target: current.id || '' });
+    S.logins = (S.logins || []).concat({ id: r.id, name, config: { user: config.user } });
+    sel.append(h('option', { value: r.id }, name + ' (' + config.user + ')'));
+    sel.value = r.id; sel.dispatchEvent(new Event('change'));
+    toast('Saved. This server now uses it: save the target to keep that.');
+  }) }, 'Save as a login other servers can use…'));
+  own.before(h('div', { class: 'field' }, h('label', {}, 'Login'), sel));
+  paint();
+}
+
+// Add or edit a saved login.
+function loginForm(l) {
+  const isNew = !l;
+  const name = fieldEl({ key: 'name', label: 'Name', type: 'text', required: true }, isNew ? '' : l.name);
+  const form = buildFields(schema.login_fields, isNew ? null : l.config);
+  if (form.by.private_key) form.by.private_key.wrap.append(sshKeyPanel(form));
+  const users = isNew ? [] : S.targets.filter(t => t.config.login === l.id).map(t => t.name);
+  modal(isNew ? 'Add server login' : 'Edit server login', h('div', {}, name.wrap, ...form.nodes,
+    users.length ? h('p', { class: 'meta' }, 'Used by ' + users.join(', ') + '.') : null),
+  close => [
+    !isNew ? h('button', { class: 'btn danger', onclick: e => submit(e.target, async () => {
+      if (!confirm('Delete the login "' + l.name + '"?')) return;
+      await api('DELETE', '/api/logins/' + l.id); close(); toast('Deleted');
+    }) }, 'Delete') : null,
+    h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: close }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: e => submit(e.target, async () => {
+      await api(isNew ? 'POST' : 'PUT', isNew ? '/api/logins' : '/api/logins/' + l.id, { name: name.get(), config: form.read() });
+      close(); toast('Saved');
+    }) }, 'Save')]);
 }
 
 // What a Linux server uses certificates for: read from the server, ticked here, stored with the target in
@@ -2303,13 +2395,15 @@ function renderSettings() {
 
   const proxies = F('trusted_proxies', 'Trusted proxies', 'textarea', (s.trusted_proxies || []).join('\n'),
     { help: 'One address or network per line, for example 192.0.2.5 or 192.0.2.0/24. Only a connection from one of these is believed when it says which client it forwards. Leave empty if nothing sits in front of CertSmith, or to treat every connection as the client itself.' });
+  const testChk = F('test_builds', 'Offer test builds', 'bool', !!s.test_builds,
+    { help: 'Also offers pre-releases, which are for trying out before a release. Going back to an older version is not supported: use this on a test installation.' });
   const updChk = F('update_check', 'Check for updates automatically', 'bool', !s.update_check_disabled,
     { help: 'Asks the release host (api.github.com) once a day whether a newer version has been published. Nothing about this installation is sent.' });
 
   const collect = () => ({
     acme_directory: dir.get(), acme_email: email.get(), renew_before_days: +renew.get() || 30, warn_days: +warn.get() || 14,
     probe_minutes: +probe.get() || 15, keep_on_device: +keepDev.get() || 3, dns_resolvers: resolvers.get(), dns_check: dnsCheck.get(), dns_wait_seconds: +dnsWait.get() || 25,
-    notify_success: !!s.notify_success, webhook_url: hook.get().trim(), update_check_disabled: updChk.get() !== 'true',
+    notify_success: !!s.notify_success, webhook_url: hook.get().trim(), update_check_disabled: updChk.get() !== 'true', test_builds: testChk.get() === 'true',
     trusted_proxies: proxies.get().split(/[\s,]+/).filter(Boolean),
     alert_routing: { email: alertTypes.filter(t => alertBoxes.email[t.id].checked).map(t => t.id), webhook: alertTypes.filter(t => alertBoxes.webhook[t.id].checked).map(t => t.id) },
     smtp: { enabled: sm.enabled.get() === 'true', host: sm.host.get().trim(), port: +sm.port.get() || 587, security: sm.security.get(),
@@ -2330,6 +2424,14 @@ function renderSettings() {
     h('h2', {}, title), intro ? h('p', { class: 'meta', style: 'margin:2px 0 14px' }, intro) : h('div', { style: 'height:12px' }), ...kids);
   const pair = (x, y) => h('div', { class: 'fgrid' }, x.wrap, y.wrap);
 
+  const loginsCard = () => {
+    const list = S.logins || [];
+    return card('Server logins', 'Logins that several Linux servers can use, so that a changed password or key is entered once. They are stored encrypted.',
+      list.length ? h('table', { class: 'list' }, h('tbody', {}, list.map(l => h('tr', {}, h('td', {}, l.name), h('td', { class: 'mono' }, l.config.user),
+        h('td', { class: 'meta' }, l.config.auth === 'password' ? 'password' : 'key'),
+        h('td', { class: 'act' }, h('button', { class: 'btn small ghost', type: 'button', onclick: () => { if (okToLeaveSettings()) loginForm(l); } }, 'Edit')))))) : null,
+      h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn', type: 'button', onclick: () => { if (okToLeaveSettings()) loginForm(null); } }, 'Add login')));
+  };
   const usersCard = () => card('Users', 'All users listed can sign in and have full administrative access. There are no separate roles.',
     h('div', { class: 'userlist' }, users.map(u => h('div', { class: 'userrow' },
       h('div', {}, h('strong', {}, u.name), ' ', u.name === me ? chip('you', 'ok') : null, h('div', { class: 'meta', title: 'Added ' + fmt(u.created) },
@@ -2435,9 +2537,12 @@ function renderSettings() {
           const link = safeLink(info.url);
           kids.push(h('div', { class: 'swline' }, chip('Update available', 'warn'), h('strong', {}, 'Version ' + plainVersion(info.latest)),
             link ? h('a', { href: link, target: '_blank', rel: 'noopener' }, 'Release page') : null));
+          const pre = /-/.test(plainVersion(info.latest));
+          if (canUpdate) kids.push(h('div', { class: 'row', style: 'margin:8px 0' },
+            h('button', { class: 'btn primary', type: 'button', onclick: () => updateDialog(info.latest) }, 'Update now')));
           kids.push(h('p', { class: 'meta', style: 'margin:6px 0 4px' },
-            'To update, run this on the server that runs CertSmith, as root or with sudo. Settings and data are kept, and the previous version is restored if the new one does not start.'));
-          kids.push(commandBlock('bash -c "$(wget -nv -O- https://raw.githubusercontent.com/' + info.repo + '/main/get.sh)"'));
+            (canUpdate ? 'Or run this' : 'To update, run this') + ' on the server that runs CertSmith, as root or with sudo. Settings and data are kept, and the previous version is restored if the new one does not start.'));
+          kids.push(commandBlock((pre ? 'CERTSMITH_VERSION=' + info.latest + ' ' : '') + 'bash -c "$(wget -nv -O- https://raw.githubusercontent.com/' + info.repo + '/main/get.sh)"'));
         } else if (info.latest) {
           kids.push(h('div', { class: 'swline' }, chip('Up to date', 'ok'),
             h('span', { class: 'meta' }, 'The latest published release is ' + plainVersion(info.latest) + '.')));
@@ -2458,7 +2563,7 @@ function renderSettings() {
     return card('Software', 'The installed version, and whether a newer release has been published.',
       h('div', { class: 'swline' }, h('strong', {}, 'Version ' + ver), build ? h('span', { class: 'meta' }, 'build ' + build) : null),
       status, h('div', { class: 'row', style: 'margin:10px 0 6px' }, btn,
-        h('button', { class: 'btn', type: 'button', title: 'What this version brings, and what a newer one would change', onclick: () => releaseNotesDialog(updateInfo) }, 'Release notes')), updChk.wrap);
+        h('button', { class: 'btn', type: 'button', title: 'What this version brings, and what a newer one would change', onclick: () => releaseNotesDialog(updateInfo) }, 'Release notes')), updChk.wrap, testChk.wrap);
   };
 
   // Settings are grouped under bars that fold, so the page can be reduced to the part being worked on.
@@ -2515,6 +2620,7 @@ function renderSettings() {
     group('users', 'Users', 'Accounts and your own password',
       // users are a wide table with a password form: they get the full width
       h('div', { class: 'usersrow' }, usersCard()),
+      h('div', { class: 'usersrow' }, loginsCard()),
       h('div', { class: 'usersrow' }, card('Reverse proxy',
         'If CertSmith is reached through a reverse proxy, list its address here. Sign-in attempts are then counted, limited and recorded against the real client address instead of the proxy, so one person guessing passwords cannot lock everyone else out.',
         proxies.wrap))),

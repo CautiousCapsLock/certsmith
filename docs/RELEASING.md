@@ -53,6 +53,20 @@ git checkout dev && git merge --ff-only origin/main && git push origin dev
 
    (`git merge origin/main` instead, if `main` gained commits of its own, such as a merged dependency update.)
 
+## Signing
+
+`SHA256SUMS.sig` is made by the release workflow with the repository secret `RELEASE_SIGNING_KEY`, whose public half is
+`internal/update/release.pub`. An installation only updates itself to a release signed with the key it was built with.
+To make a key (once, or to replace a lost one):
+
+```sh
+go run ./scripts/sign -generate | gh secret set RELEASE_SIGNING_KEY --repo CautiousCapsLock/certsmith
+git add internal/update/release.pub && git commit -m "Release signing key"
+```
+
+The private key is not kept anywhere else. Replacing it means installations built with the old one must be updated by
+command once.
+
 ## Pre-releases
 
 A tag with a suffix (`v0.15.0-rc1`) is published as a pre-release, may go without a notes file (its notes are

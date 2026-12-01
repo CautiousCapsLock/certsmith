@@ -30,6 +30,7 @@ import (
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
 	"github.com/CautiousCapsLock/certsmith/internal/secret"
 	"github.com/CautiousCapsLock/certsmith/internal/store"
+	"github.com/CautiousCapsLock/certsmith/internal/targets"
 	"github.com/CautiousCapsLock/certsmith/internal/update"
 )
 
@@ -47,6 +48,9 @@ type Server struct {
 	// SetUpdates after New and are optional (tests, and builds with no release host).
 	Version string
 	Updates *update.Checker
+	// UpdaterUnit is the unit file that has to be there for updating from the page; empty when this build or
+	// this installation cannot.
+	UpdaterUnit string
 
 	autoAuditErr string    // the last failure of the automatic update check that was written to the audit log
 	autoAuditAt  time.Time // and when
@@ -113,6 +117,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/{id}/calls", s.targetCalls)
 	mux.HandleFunc("POST /api/test-target", s.testTarget)
 	mux.HandleFunc("POST /api/discover-target", s.discoverTarget)
+	mux.HandleFunc("POST /api/update/apply", s.applyUpdate)
+	mux.HandleFunc("GET /api/update/status", s.updateStatus)
+	mux.HandleFunc("POST /api/logins", s.audited("login.create", "login", s.saveLogin))
+	mux.HandleFunc("PUT /api/logins/{id}", s.audited("login.update", "login", s.saveLogin))
+	mux.HandleFunc("DELETE /api/logins/{id}", s.audited("login.delete", "login", s.deleteLogin))
 	mux.HandleFunc("POST /api/ssh-key", s.audited("target.ssh_key", "", s.sshKey))
 	mux.HandleFunc("POST /api/probe", s.audited("endpoints.check", "", s.probe))
 
@@ -329,6 +338,12 @@ func (s *Server) subjectOf(kind string, r *http.Request) string {
 						name = c.Name
 					}
 				}
+			case "login":
+				for _, l := range db.Logins {
+					if l.ID == id {
+						name = l.Name
+					}
+				}
 			case "target":
 				for _, t := range db.Targets {
 					if t.ID == id {
@@ -375,6 +390,7 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) {
 		"alert_types":    notify.Types,   // what the Alerts card lets each channel receive
 		"targets":        plugin.TargetDescriptors(),
 		"allow_commands": plugin.GetOptions().AllowCommands,
+		"login_fields":   targets.LoginFields(),
 		"hostname":       host, // names the "(This server)" target
 	})
 }
@@ -417,6 +433,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			db.Targets[i].Config = mask(p.Descriptor(), db.Targets[i].Config)
 		}
 	}
+	for i := range db.Logins {
+		db.Logins[i].Config = mask(loginDescriptor(), db.Logins[i].Config)
+	}
+	if db.Logins == nil {
+		db.Logins = []model.Login{}
+	}
 	// Certificate events and administrative actions are separate lists. Administrative events written
 	// by earlier versions (subject "security") are folded into the audit log.
 	var ev []model.Event
@@ -447,6 +469,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"now": time.Now(), "me": userFrom(r), "users": users, "ui_cert": uiCertInfo(), "db": db, "version": s.Version}
 	if s.Updates != nil {
 		out["update"] = s.Updates.Last()
+		out["can_update"] = s.canUpdate()
 	}
 	writeJSON(w, out)
 }
@@ -475,6 +498,7 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "update checks are not available in this build")
 		return
 	}
+	s.useTestBuilds()
 	if last := s.Updates.Last(); !last.CheckedAt.IsZero() && time.Since(last.CheckedAt) < 10*time.Second {
 		writeJSON(w, last)
 		return
@@ -524,6 +548,7 @@ func (s *Server) autoCheckOnce(ctx context.Context) {
 	if disabled || !update.Due(s.Updates.Last(), time.Now()) {
 		return
 	}
+	s.useTestBuilds()
 	before := s.Updates.Last().Latest
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -1181,6 +1206,14 @@ func (s *Server) saveTarget(w http.ResponseWriter, r *http.Request) {
 		}
 		if id != "" && idx < 0 {
 			return fmt.Errorf("not found")
+		}
+		if l := cfg["login"]; l != "" && len(p.Descriptor().SharedLogin) > 0 {
+			if findLogin(db, l) < 0 {
+				return fmt.Errorf("the saved login no longer exists: choose another")
+			}
+			for _, k := range p.Descriptor().SharedLogin { // not used, so not kept
+				cfg[k] = ""
+			}
 		}
 		merged := s.merge(p.Descriptor(), cfg, old)
 		if idx >= 0 {

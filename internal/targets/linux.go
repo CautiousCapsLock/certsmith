@@ -32,10 +32,10 @@ var (
 	linuxServeRetry = 3 * time.Second
 )
 
-func (linuxTarget) Descriptor() plugin.Descriptor {
-	fields := connFields("22", "e.g. web1.lab.example")
-	fields = append(fields,
-		plugin.Field{Key: "user", Label: "Account", Type: "text", Required: true, Help: "An ordinary account that may use sudo. Nothing is installed on the server."},
+// LoginFields are the settings for signing in to a server, which a saved login can hold instead.
+func LoginFields() []plugin.Field {
+	return []plugin.Field{
+		plugin.Field{Key: "user", Label: "Account", Type: "text", Help: "An ordinary account that may use sudo. Nothing is installed on the server."},
 		plugin.Field{Key: "auth", Label: "Sign in with", Type: "select", Options: []string{"key", "password"}, Default: "key"},
 		plugin.Field{Key: "private_key", Label: "SSH private key", Type: "textarea", Secret: true, ShowIf: "auth=key",
 			Help: "Generate one here, or paste an existing key without a passphrase. It is stored encrypted."},
@@ -44,6 +44,22 @@ func (linuxTarget) Descriptor() plugin.Descriptor {
 			Help: "password: sudo asks for one. none: sudo asks for nothing (NOPASSWD). root: the account is root, so sudo is not used."},
 		plugin.Field{Key: "sudo_password", Label: "Sudo password", Type: "password", Secret: true, ShowIf: "sudo=password",
 			Help: "Asked for once and stored encrypted. Leave empty when it is the account password entered above."},
+	}
+}
+
+func loginKeys() []string {
+	var out []string
+	for _, f := range LoginFields() {
+		out = append(out, f.Key)
+	}
+	return out
+}
+
+func (linuxTarget) Descriptor() plugin.Descriptor {
+	fields := connFields("22", "e.g. web1.lab.example")
+	fields = append(fields, plugin.Field{Key: "login", Type: "hidden"})
+	fields = append(fields, LoginFields()...)
+	fields = append(fields,
 		plugin.Field{Key: "keystore_format", Label: "Tomcat keystore encryption", Type: "select", Options: []string{"modern", "legacy"}, Default: "modern", Advanced: true,
 			Help: "legacy (3DES) is for Java older than 8u301 or 11.0.12."},
 		plugin.Field{Key: "bindings", Type: "hidden"},
@@ -55,10 +71,11 @@ func (linuxTarget) Descriptor() plugin.Descriptor {
 		return plugin.CallDoc{Op: "deploy", Method: "SSH", Path: path, Purpose: purpose, When: when, Changes: changes}
 	}
 	return plugin.Descriptor{
-		Kind:     "linux",
-		Vendor:   "Linux server",
-		Label:    "Apache and Tomcat (over SSH)",
-		Discover: true,
+		Kind:        "linux",
+		Vendor:      "Linux server",
+		Label:       "Apache and Tomcat (over SSH)",
+		Discover:    true,
+		SharedLogin: loginKeys(),
 		Help: "Signs in with an ordinary account, finds the certificates Apache and Tomcat use, and replaces the ones you tick. " +
 			"Nothing is installed or left on the server.",
 		Fields: fields,

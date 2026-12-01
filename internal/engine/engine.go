@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -365,7 +366,33 @@ func (e *Engine) OpenConfig(d plugin.Descriptor, cfg map[string]string) (map[str
 		}
 		out[k] = v
 	}
+	if id := cfg["login"]; id != "" && len(d.SharedLogin) > 0 {
+		return out, e.useLogin(d, id, out)
+	}
 	return out, nil
+}
+
+// useLogin fills in a saved login. The target's own values for those settings are not used at all.
+func (e *Engine) useLogin(d plugin.Descriptor, id string, out map[string]string) error {
+	var found *model.Login
+	e.St.View(func(db *model.DB) {
+		for _, l := range db.Logins {
+			if l.ID == id {
+				found = &model.Login{Config: maps.Clone(l.Config)}
+			}
+		}
+	})
+	if found == nil {
+		return errors.New("the saved login this target uses no longer exists")
+	}
+	for _, k := range d.SharedLogin {
+		pt, err := e.Box.Unseal(found.Config[k])
+		if err != nil {
+			return err
+		}
+		out[k] = pt
+	}
+	return nil
 }
 
 // ---- reconcile -----------------------------------------------------------------

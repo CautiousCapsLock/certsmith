@@ -53,7 +53,7 @@ newcase() { # name
   rm -rf "${work:?}/$1"          # each case (and each shell) starts from nothing
   R="$work/$1/root"; REL="$work/$1/rel"; LOG="$work/$1/log"
   mkdir -p "$R" "$REL"; : > "$LOG"
-  cp "$here/deploy/install.sh" "$here/deploy/certsmith.service" "$REL/"
+  cp "$here/deploy/install.sh" "$here"/deploy/certsmith*.service "$here/deploy/certsmith-update.path" "$REL/"
   printf '#!/bin/sh\necho 9.9.9\n' > "$REL/certsmith-linux-amd64"; chmod +x "$REL/certsmith-linux-amd64"
   echo "third-party notices" > "$REL/THIRD_PARTY_NOTICES.txt"
   unset STUB_UFW STUB_UFW_HAS STUB_UFW_FAIL STUB_LISTEN STUB_ADDRS STUB_HAS_UU STUB_NOUSER
@@ -92,6 +92,10 @@ suite() {
   case "$OUT" in *"https://192.0.2.10/"*) pass "prints URL without :443" ;; *) fail "prints URL without :443" "$OUT" ;; esac
   case "$OUT" in *"AA:BB:CC:DD"*) pass "prints certificate fingerprint" ;; *) fail "prints certificate fingerprint" ;; esac
 
+  check "updater units are installed" test -f "$R/etc/systemd/system/certsmith-update.path" -a -f "$R/etc/systemd/system/certsmith-update.service"
+  logged "systemctl enable --now certsmith-update.path" && pass "updating from the page is switched on" || fail "updating from the page is switched on"
+  a=$(lineno "systemctl restart certsmith.service"); b=$(lineno "systemctl enable --now certsmith-update.path")
+  { [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; } && pass "only after the new program runs" || fail "only after the new program runs"
   check "third-party notices are installed with the program" test -f "$R/usr/share/doc/certsmith/THIRD_PARTY_NOTICES.txt"
 
   newcase rerun

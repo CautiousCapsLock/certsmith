@@ -1,0 +1,10 @@
+# Starts the updater when CertSmith's web interface asks for an update.
+[Unit]
+Description=CertSmith update requests
+
+[Path]
+PathExists=/var/lib/certsmith/update/request
+Unit=certsmith-update.service
+
+[Install]
+WantedBy=multi-user.target

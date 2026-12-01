@@ -65,6 +65,12 @@ they matter for your deployment.
   client shares one address and the throttle is shared too. Anyone can lock an account for ten minutes by failing.
 - **Outbound connections.** CertSmith connects to the addresses an administrator configures (devices, certificate
   authorities, DNS providers, the alert webhook) and, once a day, to `api.github.com` to look for a newer release.
+- **Updating from the page.** The service cannot replace itself. It leaves a request that holds a version number, and
+  `certsmith-update.service` carries it out as root: it accepts only a newer version, from this repository, whose
+  `SHA256SUMS` is signed with the key compiled into the installed program. The private key is a secret of the GitHub
+  repository, so whoever controls that repository can sign a release. The signature protects against a release host or
+  a connection that has been tampered with, and against a compromised service, not against that. To do without it:
+  `systemctl disable --now certsmith-update.path` (installing a release by command switches it on again).
 - **Linux servers.** A Linux target stores a login and, usually, a sudo password. Whoever controls CertSmith can do on
   that server whatever the account's sudo allows, which with full sudo is everything. The target dialog can show sudo
   rules limited to the exact commands and files a deployment needs. Commands are fixed and their arguments checked;

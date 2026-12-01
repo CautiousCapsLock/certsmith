@@ -16,6 +16,7 @@ ROOT="${CERTSMITH_ROOT:-}"
 DATA_DIR=/var/lib/certsmith
 BIN_PATH="$ROOT/usr/local/bin/certsmith"
 UNIT_PATH="$ROOT/etc/systemd/system/certsmith.service"
+UPD_UNITS="$ROOT/etc/systemd/system"   # certsmith-update.path and .service
 CONF_DIR="$ROOT/etc/certsmith"
 ENV_PATH="$CONF_DIR/certsmith.env"
 FW_RECORD="$CONF_DIR/firewall.rules"
@@ -119,7 +120,8 @@ OWN="-o root -g root"; [ -z "$ROOT" ] || OWN=""
 # ---- uninstall -----------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
   say "Stopping and removing CertSmith..."
-  systemctl disable --now certsmith.service >/dev/null 2>&1 || true
+  systemctl disable --now certsmith-update.path certsmith.service >/dev/null 2>&1 || true
+  rm -f "$UPD_UNITS/certsmith-update.path" "$UPD_UNITS/certsmith-update.service"
   rm -f "$UNIT_PATH" "$UNIT_PATH.prev" "$BIN_PATH" "$BIN_PATH.prev" "$BIN_PATH.new"
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ -f "$FW_RECORD" ] && have ufw; then
@@ -323,6 +325,16 @@ if ! wait_listening "$PORT"; then
   die "install failed"
 fi
 rm -f "$BIN_PATH.prev" "$UNIT_PATH.prev" "$ENV_PATH.prev"
+
+# Updating from the web interface. Only once the new program runs: an older one has no updater.
+if [ -f ./certsmith-update.path ] && [ -f ./certsmith-update.service ]; then
+  # shellcheck disable=SC2086
+  install -m 0644 $OWN ./certsmith-update.service "$UPD_UNITS/certsmith-update.service"
+  # shellcheck disable=SC2086
+  install -m 0644 $OWN ./certsmith-update.path "$UPD_UNITS/certsmith-update.path"
+  systemctl daemon-reload
+  systemctl enable --now certsmith-update.path >/dev/null 2>&1 || warn "updating from the web interface could not be switched on"
+fi
 
 # ---- host configuration: new installs only, or when asked ------------------------------
 ssh_ports() {
