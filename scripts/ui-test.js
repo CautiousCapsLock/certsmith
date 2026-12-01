@@ -97,6 +97,7 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     await page.screenshot({ path: '/tmp/ui-target.png', fullPage: true });
     await m.getByRole('button', { name: 'Save', exact: true }).click();
     await page.waitForSelector('.modal', { state: 'detached', timeout: 90000 });
+    await tab('Certificates');
     await page.getByRole('button', { name: 'Deploy', exact: true }).first().click();
     for (let i = 0; ; i++) {
       const t = (await api('GET', '/api/state')).db.targets[0];
