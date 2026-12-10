@@ -1,12 +1,12 @@
 module github.com/CautiousCapsLock/certsmith
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-acme/lego/v5 v5.8.2
 	github.com/miekg/dns v1.1.74
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
 
