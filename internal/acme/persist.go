@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -159,9 +160,7 @@ func (i *Issuer) obtainPersist(ctx context.Context, r Request) (*plugin.Bundle, 
 	if !r.Persist.Until.IsZero() {
 		opts = append(opts, dnspersist01.WithPersistUntil(r.Persist.Until))
 	}
-	dnsOpts := dnspersist01.NewOptions()
-	dnsOpts.RecursiveNameservers = r.Settings.DNSResolvers
-	dnspersist01.SetDefaultClient(dnspersist01.NewClient(dnsOpts))
+	defer usePersistResolvers(ctx, r, r.Log)()
 	if err := client.Challenge.SetDNSPersist01(opts...); err != nil {
 		return nil, err
 	}
@@ -230,9 +229,7 @@ func (i *Issuer) CheckPersist(ctx context.Context, r Request) ([]model.PersistRe
 		}
 	}()
 
-	dnsOpts := dnspersist01.NewOptions()
-	dnsOpts.RecursiveNameservers = r.Settings.DNSResolvers
-	dnspersist01.SetDefaultClient(dnspersist01.NewClient(dnsOpts))
+	defer usePersistResolvers(ctx, r, nil)()
 
 	var out []model.PersistRecord
 	index := map[string]int{}
@@ -364,4 +361,25 @@ func matchPersist(value, issuer, account string, wildcard bool, until time.Time)
 		return false, "the certificate has a wildcard name, so the record needs policy=wildcard"
 	}
 	return true, ""
+}
+
+// usePersistResolvers points the standing-record lookups at DNS that tells the truth about the domain: the
+// same choice as for DNS-01 (zoneResolvers), so a router answering for its local domain cannot make a
+// published record look missing. When no zone is found anywhere, the lookups go where they always did and
+// the CA has the last word. The returned function ends any relay and puts the default client back.
+func usePersistResolvers(ctx context.Context, r Request, log io.Writer) func() {
+	set := func(ns []string) {
+		o := dnspersist01.NewOptions()
+		o.RecursiveNameservers = ns
+		dnspersist01.SetDefaultClient(dnspersist01.NewClient(o))
+	}
+	resolvers, stop, err := zoneResolvers(ctx, r.Settings.DNSResolvers, r.Domains, log)
+	if err != nil {
+		resolvers, stop = r.Settings.DNSResolvers, func() {}
+	}
+	set(resolvers)
+	return func() {
+		stop()
+		set(r.Settings.DNSResolvers)
+	}
 }

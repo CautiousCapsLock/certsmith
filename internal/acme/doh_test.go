@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-acme/lego/v5/challenge/dnspersist01"
 	"github.com/miekg/dns"
 )
 
@@ -157,5 +158,24 @@ func TestTheDNSTestSaysHowTheZoneWasFound(t *testing.T) {
 	z, via, err := FindZone(context.Background(), nil, "_acme-challenge.example.co.uk.")
 	if err != nil || z != "example.co.uk." || !strings.Contains(via, "DNS-over-HTTPS") {
 		t.Errorf("%q %q %v", z, via, err)
+	}
+}
+
+// dns-persist-01 looks its standing record up through the same DNS as DNS-01 finds the zone with: on a network
+// that answers for the domain itself, a published record would otherwise look missing.
+func TestStandingRecordLookupsUseDoHWhereLocalDNSAnswersForTheDomain(t *testing.T) {
+	asked := fakeDoH(t, "example.co.uk.")
+	localDNS = []string{splitDNS(t)}
+	done := usePersistResolvers(context.Background(), Request{Domains: []string{"*.example.co.uk"}}, nil)
+	before := *asked
+	_, _ = dnspersist01.DefaultClient().LookupTXT(context.Background(), "_validation-persist.example.co.uk.")
+	if *asked == before {
+		t.Error("the standing record was looked up through local DNS")
+	}
+	done()
+	before = *asked
+	_, _ = dnspersist01.DefaultClient().LookupTXT(context.Background(), "_validation-persist.example.co.uk.")
+	if *asked != before {
+		t.Error("the relay was still used after the issuance")
 	}
 }

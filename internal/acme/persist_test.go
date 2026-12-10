@@ -40,6 +40,11 @@ func newTestDNS(t *testing.T) *testDNS {
 		m.SetReply(q)
 		m.Authoritative = true
 		for _, qq := range q.Question {
+			// like a real resolver, it says where each zone starts: every two-label name is one
+			if qq.Qtype == dns.TypeSOA && strings.Count(strings.TrimSuffix(qq.Name, "."), ".") == 1 {
+				m.Answer = append(m.Answer, &dns.SOA{Hdr: dns.RR_Header{Name: qq.Name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+					Ns: "ns." + qq.Name, Mbox: "hostmaster." + qq.Name, Serial: 1, Refresh: 60, Retry: 60, Expire: 60, Minttl: 60})
+			}
 			if qq.Qtype != dns.TypeTXT {
 				continue
 			}
