@@ -2075,7 +2075,7 @@ function bindingsPanel(form, kind, current, opts) {
       };
       cb.addEventListener('change', sync); sync();
       return h('tr', {}, h('td', {}, cb),
-        h('td', {}, r.where, r.restart && v ? h('div', { class: 'meta' }, 'Tomcat is restarted: its applications are briefly unavailable') : null),
+        h('td', {}, r.where, r.restart && v ? h('div', { class: 'meta' }, r.group === 'Gunicorn' ? 'Gunicorn is reloaded (or restarted, if its service file has no reload)' : r.group + ' is restarted: its applications are briefly unavailable') : null),
         h('td', { class: 'mono' }, (r.files || []).map(f => h('div', {}, f))),
         h('td', {}, r.subject || (onDevice ? '' : '-'), r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
     });

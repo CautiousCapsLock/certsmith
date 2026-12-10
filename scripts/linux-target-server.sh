@@ -5,7 +5,7 @@
 set -eu
 [ "${CI:-}" = true ] || { echo "only for a CI runner" >&2; exit 1; }
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 default-jre-headless tomcat10 openssh-server openssl >/dev/null
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 default-jre-headless tomcat10 python3-venv openssh-server openssl >/dev/null
 sudo useradd -m -s /bin/bash cs-web
 echo 'cs-web:log in 1' | sudo chpasswd
 sudo install -d -m 700 -o cs-web -g cs-web /home/cs-web/.ssh
@@ -41,7 +41,39 @@ sudo systemctl restart apache2
 
 sudo sed -i 's#</Service>#<Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateKeystoreFile="/etc/tomcat10/cs.p12" certificateKeystorePassword="ks-pass" certificateKeyAlias="shop" certificateKeystoreType="PKCS12"/></SSLHostConfig></Connector><Connector port="9443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateFile="/opt/cs/app.pem" certificateKeyFile="/opt/cs/app.key"/></SSLHostConfig></Connector></Service>#' /etc/tomcat10/server.xml
 sudo systemctl restart tomcat10
-for p in 443 8443 9443; do
+
+# Gunicorn, with its certificate in a configuration file and a reload, and Hypercorn, with relative paths on its
+# command line and its own account
+sudo useradd --system --home-dir /opt/pyapp pyapp
+sudo python3 -m venv /opt/pyapp/venv
+sudo /opt/pyapp/venv/bin/pip install -q gunicorn hypercorn
+printf 'def app(environ, start):\n    start("200 OK", [("Content-Type", "text/plain")])\n    return [b"ok"]\n\nasync def asgi(scope, receive, send):\n    if scope["type"] != "http":\n        return\n    await send({"type": "http.response.start", "status": 200, "headers": []})\n    await send({"type": "http.response.body", "body": b"ok"})\n' | sudo tee /opt/pyapp/app.py >/dev/null
+sudo install -d -m 750 -o pyapp -g pyapp /opt/pyapp/tls
+new /etc/ssl/cs/gu.pem /etc/ssl/cs/gu.key
+sudo chgrp pyapp /etc/ssl/cs/gu.key; sudo chmod 640 /etc/ssl/cs/gu.key
+new /opt/pyapp/tls/hc.pem /opt/pyapp/tls/hc.key
+sudo chown pyapp:pyapp /opt/pyapp/tls/hc.pem /opt/pyapp/tls/hc.key
+printf 'bind = ["0.0.0.0:8101"]\ncertfile = "/etc/ssl/cs/gu.pem"\nkeyfile = "/etc/ssl/cs/gu.key"\n' | sudo tee /etc/gunicorn-app.conf.py >/dev/null
+sudo tee /etc/systemd/system/gunicorn-app.service >/dev/null <<'END'
+[Service]
+User=pyapp
+WorkingDirectory=/opt/pyapp
+ExecStart=/opt/pyapp/venv/bin/gunicorn -c /etc/gunicorn-app.conf.py app:app
+ExecReload=/bin/kill -s HUP $MAINPID
+[Install]
+WantedBy=multi-user.target
+END
+sudo tee /etc/systemd/system/hypercorn-app.service >/dev/null <<'END'
+[Service]
+User=pyapp
+WorkingDirectory=/opt/pyapp
+ExecStart=/opt/pyapp/venv/bin/hypercorn --bind 0.0.0.0:8102 --certfile tls/hc.pem --keyfile tls/hc.key app:asgi
+[Install]
+WantedBy=multi-user.target
+END
+sudo systemctl daemon-reload
+sudo systemctl start gunicorn-app hypercorn-app
+for p in 443 8443 9443 8101 8102; do
   i=0
   until openssl s_client -connect "localhost:$p" </dev/null >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -lt 60 ] || { sudo journalctl -u tomcat10 -n 60 --no-pager; echo "nothing serves on $p" >&2; exit 1; }

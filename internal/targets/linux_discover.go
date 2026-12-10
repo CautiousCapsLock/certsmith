@@ -52,6 +52,14 @@ for p in /proc/[0-9]*; do
   u=$(sed -n 's#.*/\([^/]*\)\.service$#\1#p' $p/cgroup 2>/dev/null | head -n 1)
   printf 'tomcat\t%s\t%s\n' "$b" "$u"
 done
+# Gunicorn and Hypercorn: one line per process, its arguments separated by \037; workers are left out
+for p in /proc/[0-9]*; do
+  grep -qaE 'gunicorn|hypercorn' $p/cmdline 2>/dev/null || continue
+  pp=$(sed -n 's/^PPid:[[:space:]]*//p' $p/status 2>/dev/null)
+  grep -qaE 'gunicorn|hypercorn' /proc/$pp/cmdline 2>/dev/null && continue
+  u=$(sed -n 's#.*/\([^/]*\)\.service$#\1#p' $p/cgroup 2>/dev/null | head -n 1)
+  printf 'py\t%s\t%s\t%s\n' "${p#/proc/}" "$u" "$(tr '\000\t\n' '\037  ' < $p/cmdline)"
+done
 exit 0
 `
 
@@ -86,6 +94,8 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 	var apache, ctl string
 	var confs []string
 	type tc struct{ base, unit string }
+	type py struct{ pid, unit, cmd string }
+	var pys []py
 	var tomcats []tc
 	seen := map[string]bool{}
 	bins := map[string]string{}
@@ -109,6 +119,8 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 		case f[0] == "tomcat" && len(f) == 3 && !seen[f[1]]:
 			seen[f[1]] = true
 			tomcats = append(tomcats, tc{f[1], f[2]})
+		case f[0] == "py" && len(f) == 4:
+			pys = append(pys, py{f[1], f[2], f[3]})
 		}
 	}
 	if !systemd {
@@ -162,8 +174,17 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 			found = append(found, b)
 		}
 	}
-	if apache == "" && len(tomcats) == 0 {
-		res.Notes = append(res.Notes, "No running Apache or Tomcat was found.")
+	for _, p := range pys {
+		b, reason, note := h.pythonBinding(ctx, p.pid, p.unit, p.cmd)
+		if note != "" {
+			res.Notes = append(res.Notes, note)
+			continue
+		}
+		why[b.ID] = reason
+		found = append(found, b)
+	}
+	if apache == "" && len(tomcats) == 0 && len(pys) == 0 {
+		res.Notes = append(res.Notes, "No running Apache, Tomcat, Gunicorn or Hypercorn was found.")
 	}
 	for _, b := range found {
 		row := h.describe(ctx, b, why[b.ID])
@@ -193,10 +214,8 @@ func (h *sshHost) sudoRule(rule string, bins map[string]string) string {
 
 // describe finds the real files of a binding, who owns them, and what certificate is there now.
 func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow {
-	r := linuxRow{Group: "Apache", Where: b.Where, Name: b.Name, Why: why, Restart: b.Type == "tomcat"}
-	if r.Restart {
-		r.Group = "Tomcat"
-	}
+	r := linuxRow{Group: map[string]string{"apache": "Apache", "tomcat": "Tomcat", "gunicorn": "Gunicorn", "hypercorn": "Hypercorn"}[b.Type],
+		Where: b.Where, Name: b.Name, Why: why, Restart: b.Type != "apache"}
 	set := func(s string) {
 		if r.Why == "" {
 			r.Why = s
@@ -239,6 +258,8 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 	}
 	if b.Type == "apache" {
 		r.Rules = append(r.Rules, "(root) "+b.Ctl+" -t", "(root) systemctl reload "+b.Unit)
+	} else if b.Type == "gunicorn" {
+		r.Rules = append(r.Rules, "(root) systemctl reload-or-restart "+b.Unit)
 	} else if b.Unit != "" {
 		r.Rules = append(r.Rules, "(root) systemctl restart "+b.Unit)
 	}

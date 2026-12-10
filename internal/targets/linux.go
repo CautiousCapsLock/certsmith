@@ -73,10 +73,10 @@ func (linuxTarget) Descriptor() plugin.Descriptor {
 	return plugin.Descriptor{
 		Kind:        "linux",
 		Vendor:      "Linux server",
-		Label:       "Apache and Tomcat (over SSH)",
+		Label:       "Apache, Tomcat, Gunicorn, Hypercorn (over SSH)",
 		Discover:    true,
 		SharedLogin: loginKeys(),
-		Help: "Signs in with an ordinary account, finds the certificates Apache and Tomcat use, and replaces the ones you tick. " +
+		Help: "Signs in with an ordinary account, finds the certificates Apache, Tomcat, Gunicorn and Hypercorn use, and replaces the ones you tick. " +
 			"Nothing is installed or left on the server.",
 		Fields: fields,
 		Calls: []plugin.CallDoc{
@@ -106,7 +106,7 @@ func (linuxTarget) Descriptor() plugin.Descriptor {
 // user. It is stored with the target, and everything in it is checked again before it is used.
 type binding struct {
 	ID    string `json:"id"`
-	Type  string `json:"type"` // apache | tomcat
+	Type  string `json:"type"` // apache | tomcat | gunicorn | hypercorn
 	Unit  string `json:"unit"`
 	Where string `json:"where"`
 	Name  string `json:"name,omitempty"`
@@ -137,7 +137,7 @@ func goodPath(p string) bool {
 
 func (b binding) check() error {
 	bad := func(what string) error { return fmt.Errorf("%s: %s cannot be used", b.Where, what) }
-	if b.Type != "apache" && b.Type != "tomcat" {
+	if b.Type != "apache" && b.Type != "tomcat" && b.Type != "gunicorn" && b.Type != "hypercorn" {
 		return bad("the type")
 	}
 	if !unitRe.MatchString(b.Unit) {
@@ -477,11 +477,15 @@ func (h *sshHost) testConfig(ctx context.Context, x binding) error {
 	return nil
 }
 
-// apply makes the service use its files: Apache reads them again on a reload, Tomcat only when it starts.
+// apply makes the service use its files: Apache reads them again on a reload, Gunicorn when its workers are
+// reloaded, Tomcat and Hypercorn only when they start.
 func (h *sshHost) apply(ctx context.Context, x binding) error {
 	verb := "reload"
-	if x.Type == "tomcat" {
+	switch x.Type {
+	case "tomcat", "hypercorn":
 		verb = "restart"
+	case "gunicorn":
+		verb = "reload-or-restart" // a graceful reload where its service file defines one (Gunicorn's own does)
 	}
 	if _, err := h.priv(ctx, "", nil, "systemctl", verb, x.Unit); err != nil {
 		return fmt.Errorf("%s: %w", verb, err)
