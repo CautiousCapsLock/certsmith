@@ -78,7 +78,7 @@ func TestAZoneLocalDNSAnswersForItselfIsFoundOverDoH(t *testing.T) {
 	if err != nil || len(res) != 1 || !strings.HasPrefix(res[0], "127.0.0.1:") {
 		t.Fatalf("%v %v", res, err)
 	}
-	if !strings.Contains(log.String(), "does not give the zone for *.example.co.uk (DNS answered co.uk, which is a public suffix") {
+	if !strings.Contains(log.String(), "did not give the zone for *.example.co.uk (DNS answered co.uk, which is a public suffix") {
 		t.Errorf("log: %s", log.String())
 	}
 	// lego, pointed at the relay, finds the real zone, for the challenge name and also over TCP
@@ -111,13 +111,31 @@ func TestLocalDNSIsUsedWhenItAnswersProperly(t *testing.T) {
 	}
 }
 
-func TestResolversChosenInSettingsAreUsedAsTheyAre(t *testing.T) {
-	asked := fakeDoH(t, "example.co.uk.")
-	localDNS = []string{splitDNS(t)}
-	res, stop, err := zoneResolvers(context.Background(), []string{"192.0.2.1:53"}, []string{"example.co.uk"}, nil)
+func TestResolversChosenInSettingsAreUsedWhenTheyGiveTheZone(t *testing.T) {
+	asked := fakeDoH(t, "good.example.")
+	chosen := []string{splitDNS(t)}
+	localDNS = []string{"192.0.2.1:53"} // never asked when resolvers are chosen
+	res, stop, err := zoneResolvers(context.Background(), chosen, []string{"*.www.good.example"}, nil)
 	defer stop()
-	if err != nil || len(res) != 1 || res[0] != "192.0.2.1:53" || *asked != 0 {
-		t.Errorf("resolvers chosen in Settings must be used as they are: %v %v asked %d", res, err, *asked)
+	if err != nil || len(res) != 1 || res[0] != chosen[0] || *asked != 0 {
+		t.Errorf("resolvers chosen in Settings that give the zone must be used: %v %v asked %d", res, err, *asked)
+	}
+}
+
+// Public resolvers chosen in Settings, on a network that catches every DNS query, answer as the router does.
+func TestResolversChosenInSettingsThatGiveNoZoneFallBackToDoH(t *testing.T) {
+	asked := fakeDoH(t, "example.co.uk.")
+	var log strings.Builder
+	res, stop, err := zoneResolvers(context.Background(), []string{splitDNS(t)}, []string{"*.example.co.uk"}, &log)
+	defer stop()
+	if err != nil || len(res) != 1 || !strings.HasPrefix(res[0], "127.0.0.1:") || *asked == 0 {
+		t.Fatalf("%v %v asked %d", res, err, *asked)
+	}
+	if !strings.Contains(log.String(), "The DNS resolvers set in Settings") || !strings.Contains(log.String(), "DNS-over-HTTPS") {
+		t.Errorf("log: %s", log.String())
+	}
+	if z, via, err := FindZone(context.Background(), []string{splitDNS(t)}, "_acme-challenge.example.co.uk."); err != nil || z != "example.co.uk." || !strings.Contains(via, "resolvers set in Settings") {
+		t.Errorf("%q %q %v", z, via, err)
 	}
 }
 
@@ -125,7 +143,7 @@ func TestNoZoneAnywhereIsSaidPlainly(t *testing.T) {
 	fakeDoH(t, "other.example.")
 	localDNS = []string{splitDNS(t)}
 	_, _, err := zoneResolvers(context.Background(), nil, []string{"example.co.uk"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "DNS gives no zone for example.co.uk. On this network:") || !strings.Contains(err.Error(), "Over DNS-over-HTTPS:") {
+	if err == nil || !strings.Contains(err.Error(), "DNS gives no zone for example.co.uk. DNS on this network:") || !strings.Contains(err.Error(), "Over DNS-over-HTTPS:") {
 		t.Fatalf("err = %v", err)
 	}
 	if z, via, err := FindZone(context.Background(), nil, "_acme-challenge.example.co.uk."); err == nil {

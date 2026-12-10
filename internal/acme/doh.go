@@ -113,6 +113,9 @@ func (r *dohRelay) stop() {
 func zoneOf(ctx context.Context, resolvers []string, fqdn string) (string, error) {
 	o := dns01.NewOptions()
 	o.RecursiveNameservers = resolvers
+	o.Timeout = 4 * time.Second // a resolver that does not answer is found out quickly
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	zone, err := dns01.NewClient(o).FindZoneByFqdn(ctx, fqdn)
 	if err != nil {
 		return "", err
@@ -131,23 +134,25 @@ func challengeName(domain string) string {
 	return "_acme-challenge." + strings.TrimPrefix(strings.TrimSuffix(domain, "."), "*.") + "."
 }
 
-// zoneResolvers decides which DNS servers lego asks during one issuance. Resolvers chosen in Settings are
-// always used as they are. Otherwise local DNS is used when it gives a proper zone for every name; when it
-// does not, a relay to DNS-over-HTTPS is started for the issuance, and stop ends it. An error says what each
-// way gave, when neither gives a zone.
+// zoneResolvers decides which DNS servers lego asks during one issuance: the resolvers chosen in Settings, or
+// this network's DNS when none are. They are used when they give a proper zone for every name. When they do
+// not (a router answering for its local domain, an intercepted query, a resolver that does not answer), a
+// relay to DNS-over-HTTPS is started for the issuance, and stop ends it. An error says what each way gave,
+// when neither gives a zone.
 func zoneResolvers(ctx context.Context, chosen, domains []string, log io.Writer) ([]string, func(), error) {
 	nothing := func() {}
+	first, where := localDNS, "DNS on this network"
 	if len(chosen) > 0 {
-		return chosen, nothing, nil
+		first, where = chosen, "The DNS resolvers set in Settings ("+strings.Join(chosen, ", ")+")"
 	}
 	var bad []string
 	for _, d := range domains {
-		if _, err := zoneOf(ctx, localDNS, challengeName(d)); err != nil {
+		if _, err := zoneOf(ctx, first, challengeName(d)); err != nil {
 			bad = append(bad, d+" ("+shortDNSErr(err)+")")
 		}
 	}
 	if len(bad) == 0 {
-		return nil, nothing, nil
+		return chosen, nothing, nil // none chosen: lego uses the system's DNS, as it always has
 	}
 	relay, err := startDoHRelay(ctx)
 	if err != nil {
@@ -156,14 +161,14 @@ func zoneResolvers(ctx context.Context, chosen, domains []string, log io.Writer)
 	for _, d := range domains {
 		if _, err := zoneOf(ctx, []string{relay.addr}, challengeName(d)); err != nil {
 			relay.stop()
-			return nil, nothing, fmt.Errorf("DNS gives no zone for %s. On this network: %s. Over DNS-over-HTTPS: %s. "+
-				"Check that the domain is delegated to the DNS provider's nameservers", d, strings.Join(bad, "; "), shortDNSErr(err))
+			return nil, nothing, fmt.Errorf("DNS gives no zone for %s. %s: %s. Over DNS-over-HTTPS: %s. "+
+				"Check that the domain is delegated to the DNS provider's nameservers", d, where, strings.Join(bad, "; "), shortDNSErr(err))
 		}
 	}
 	if log != nil {
-		fmt.Fprintf(log, "%s [CERTSMITH] DNS on this network does not give the zone for %s: something local answers for the domain "+
-			"itself (a router's local domain, or DNS interception). Asking over DNS-over-HTTPS instead for this issuance.\n",
-			time.Now().Format("2006/01/02 15:04:05"), strings.Join(bad, ", "))
+		fmt.Fprintf(log, "%s [CERTSMITH] %s did not give the zone for %s: something answers for the domain itself (a router's "+
+			"local domain, or DNS interception), or does not answer. Asking over DNS-over-HTTPS instead for this issuance.\n",
+			time.Now().Format("2006/01/02 15:04:05"), where, strings.Join(bad, ", "))
 	}
 	return []string{relay.addr}, relay.stop, nil
 }
@@ -176,16 +181,16 @@ func shortDNSErr(err error) string {
 	return s
 }
 
-// FindZone is the zone of fqdn as an issuance would find it, for the DNS test: local DNS, or DNS-over-HTTPS
-// where local DNS cannot give it. via says which.
+// FindZone is the zone of fqdn as an issuance would find it, for the DNS test: through the resolvers set in
+// Settings or this network's DNS, or over DNS-over-HTTPS where those cannot give it. via says which.
 func FindZone(ctx context.Context, chosen []string, fqdn string) (zone, via string, err error) {
+	first, where := localDNS, "this network's DNS"
 	if len(chosen) > 0 {
-		z, err := zoneOf(ctx, chosen, fqdn)
-		return z, "the DNS resolvers set in Settings", err
+		first, where = chosen, "the DNS resolvers set in Settings"
 	}
-	z, lerr := zoneOf(ctx, localDNS, fqdn)
+	z, lerr := zoneOf(ctx, first, fqdn)
 	if lerr == nil {
-		return z, "this network's DNS", nil
+		return z, where, nil
 	}
 	relay, err := startDoHRelay(ctx)
 	if err != nil {
@@ -194,7 +199,7 @@ func FindZone(ctx context.Context, chosen []string, fqdn string) (zone, via stri
 	defer relay.stop()
 	z, err = zoneOf(ctx, []string{relay.addr}, fqdn)
 	if err != nil {
-		return "", "", fmt.Errorf("on this network: %s; over DNS-over-HTTPS: %s", shortDNSErr(lerr), shortDNSErr(err))
+		return "", "", fmt.Errorf("through %s: %s; over DNS-over-HTTPS: %s", where, shortDNSErr(lerr), shortDNSErr(err))
 	}
-	return z, "DNS-over-HTTPS, because this network's DNS does not give it (" + shortDNSErr(lerr) + ")", nil
+	return z, "DNS-over-HTTPS, because " + where + " does not give it (" + shortDNSErr(lerr) + ")", nil
 }

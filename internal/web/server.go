@@ -238,6 +238,10 @@ func normResolver(s string) (string, error) {
 	if net.ParseIP(host) == nil && !domainRe.MatchString(strings.ToLower(host)) {
 		return "", fmt.Errorf("resolver %q: not an IP address or host name", s)
 	}
+	if port == "853" {
+		return "", fmt.Errorf("resolver %q: port 853 is DNS-over-TLS, and these resolvers are asked plain DNS (port 53). "+
+			"Leave the list empty to use this network's DNS: where that cannot give a domain's zone, CertSmith asks over DNS-over-HTTPS by itself", s)
+	}
 	return net.JoinHostPort(host, port), nil
 }
 
