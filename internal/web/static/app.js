@@ -1671,7 +1671,7 @@ function pluginForm(kinds, current, extra, opts) {
   const holder = h('div');
   let form;
   // the main product of each vendor first, the rest alphabetical
-  const KIND_ORDER = ['fortigate', 'fortimanager', 'fortianalyzer', 'forticlientems', 'pve', 'webhook', 'files', 'watch'];
+  const KIND_ORDER = ['fortigate', 'fortimanager', 'fortianalyzer', 'fortiadc', 'fortiweb', 'forticlientems', 'pve', 'webhook', 'files', 'watch'];
   const kindRank = d => { const i = KIND_ORDER.indexOf(d.kind); return i < 0 ? 99 : i; };
   const fillKinds = keep => {
     const ordered = kinds.filter(k => vendorOf(k) === vendorSel.value).sort((a, b) => kindRank(a) - kindRank(b) || a.label.localeCompare(b.label));
@@ -2043,6 +2043,7 @@ function loginForm(l) {
 // What a Linux server uses certificates for: read from the server, ticked here, stored with the target in
 // the hidden "bindings" setting. Nothing is replaced unless it is ticked.
 function bindingsPanel(form, kind, current, opts) {
+  const onDevice = kind !== 'linux'; // an appliance: places that use a certificate, and no sudo
   let chosen = new Map();
   try { for (const b of JSON.parse(form.by.bindings.get() || '[]')) chosen.set(b.id, b); } catch (_) { /* chosen again */ }
   const save = () => { form.by.bindings.input.value = chosen.size ? JSON.stringify([...chosen.values()]) : ''; };
@@ -2076,21 +2077,21 @@ function bindingsPanel(form, kind, current, opts) {
       return h('tr', {}, h('td', {}, cb),
         h('td', {}, r.where, r.restart && v ? h('div', { class: 'meta' }, 'Tomcat is restarted: its applications are briefly unavailable') : null),
         h('td', { class: 'mono' }, (r.files || []).map(f => h('div', {}, f))),
-        h('td', {}, r.subject || '-', r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
+        h('td', {}, r.subject || (onDevice ? '' : '-'), r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
     });
     save(); paintRules();
     out.replaceChildren(
-      h('div', { class: 'meta', style: 'margin:6px 0' }, (res.system || 'Linux') + ' · ' + res.rows.length + (res.rows.length === 1 ? ' certificate' : ' certificates') + ' found.'),
+      h('div', { class: 'meta', style: 'margin:6px 0' }, (res.system || 'Linux') + ' · ' + res.rows.length + (onDevice ? (res.rows.length === 1 ? ' place' : ' places') : (res.rows.length === 1 ? ' certificate' : ' certificates')) + ' found.'),
       ...(res.notes || []).map(n => h('div', { class: 'help' }, n)),
-      res.rows.length ? h('table', { class: 'list ztna' }, h('thead', {}, h('tr', {}, ['', 'Service', 'Files', 'Certificate now'].map(x => h('th', {}, x)))), h('tbody', {}, body)) : null,
+      res.rows.length ? h('table', { class: 'list ztna' }, h('thead', {}, h('tr', {}, ['', onDevice ? 'Where' : 'Service', onDevice ? 'Certificate now' : 'Files', onDevice ? '' : 'Certificate now'].map(x => h('th', {}, x)))), h('tbody', {}, body)) : null,
       ...[...chosen.values()].filter(b => !ids.has(b.id)).map(b => h('div', {}, h('div', { class: 'err small' }, 'Chosen earlier but not found now:'), gone(b))),
-      h('details', { class: 'howto' }, h('summary', {}, 'Limit what this account may do with sudo (optional)'),
+      onDevice ? null : h('details', { class: 'howto' }, h('summary', {}, 'Limit what this account may do with sudo (optional)'),
         h('p', { class: 'help' }, 'An account with full sudo can do anything on the server. These rules allow only what deploying to the ticked services needs. Put them in a file made with visudo -f /etc/sudoers.d/certsmith and remove the account\'s other sudo rights. Finding certificates again then needs full sudo for a moment.'),
         rules));
   };
   const btn = h('button', { type: 'button', class: 'btn' }, 'Find certificates');
   const run = async () => {
-    btn.disabled = true; note.className = 'help'; note.textContent = 'Looking at the server…';
+    btn.disabled = true; note.className = 'help'; note.textContent = onDevice ? 'Looking at the device…' : 'Looking at the server…';
     try {
       const r = await api('POST', '/api/discover-target', { id: current.id || '', kind, config: form.read() });
       note.textContent = ''; render(r.result);
@@ -2098,8 +2099,8 @@ function bindingsPanel(form, kind, current, opts) {
   };
   btn.addEventListener('click', run);
   saved();
-  return { run, node: h('div', { class: 'ztnapanel' }, h('div', { class: 'sect' }, 'Certificates on this server'),
-    h('p', { class: 'meta', style: 'margin:0 0 8px' }, 'Test connection looks at the server and lists them here (or press the button to look again). Tick the ones to replace with this certificate. Looking changes nothing.'),
+  return { run, node: h('div', { class: 'ztnapanel' }, h('div', { class: 'sect' }, onDevice ? 'Where the device uses certificates' : 'Certificates on this server'),
+    h('p', { class: 'meta', style: 'margin:0 0 8px' }, (onDevice ? 'Test connection looks at the device and lists them here (or press the button to look again). Tick the places that should use this certificate. Nothing changes until you deploy.' : 'Test connection looks at the server and lists them here (or press the button to look again). Tick the ones to replace with this certificate. Looking changes nothing.')),
     btn, note, out) };
 }
 
