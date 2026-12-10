@@ -70,6 +70,9 @@ they matter for your deployment.
   client shares one address and the throttle is shared too. Anyone can lock an account for ten minutes by failing.
 - **Outbound connections.** CertSmith connects to the addresses an administrator configures (devices, certificate
   authorities, DNS providers, the alert webhook) and, once a day, to `api.github.com` to look for a newer release.
+  When the network's DNS cannot give a domain's zone (it answers for the domain itself, as a router whose local
+  domain is the real one does), it asks over DNS-over-HTTPS at `cloudflare-dns.com`, then `dns.google`, for that
+  issuance only. DNS resolvers set in Settings are always used instead.
 - **Updating from the page.** The service cannot replace itself. It leaves a request that holds a version number, and
   `certsmith-update.service` carries it out as root: it accepts only a newer version, from this repository, whose
   `SHA256SUMS` is signed with the key compiled into the installed program. The private key is a secret of the GitHub

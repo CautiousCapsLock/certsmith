@@ -466,8 +466,18 @@ func (i *Issuer) obtainDNS01(ctx context.Context, r Request) (*plugin.Bundle, er
 	opts := []dns01.ChallengeOption{waitHook(ctx, r.Log, r.SettleFor)}
 	// lego reads the resolvers to check propagation through from its default DNS client. Issuances run
 	// one at a time (issueMu), so setting it per run is safe, and an empty list means the system's own.
+	resolvers, stop, err := zoneResolvers(ctx, r.Settings.DNSResolvers, r.Domains, r.Log)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { // the relay ends with the issuance, and lego goes back to the resolvers as they are set
+		stop()
+		o := dns01.NewOptions()
+		o.RecursiveNameservers = r.Settings.DNSResolvers
+		dns01.SetDefaultClient(dns01.NewClient(o))
+	}()
 	dnsOpts := dns01.NewOptions()
-	dnsOpts.RecursiveNameservers = r.Settings.DNSResolvers
+	dnsOpts.RecursiveNameservers = resolvers
 	dns01.SetDefaultClient(dns01.NewClient(dnsOpts))
 	if err := client.Challenge.SetDNS01Provider(r.Solver, opts...); err != nil {
 		return nil, err
