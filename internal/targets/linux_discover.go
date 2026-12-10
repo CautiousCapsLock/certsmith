@@ -42,7 +42,7 @@ const findScript = `PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
 [ -r /etc/os-release ] && (. /etc/os-release; printf 'os\t%s\n' "$PRETTY_NAME")
 command -v systemctl >/dev/null 2>&1 && echo systemd
 command -v openssl >/dev/null 2>&1 && echo openssl
-for c in stat cat tee systemctl apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
+for c in stat cat tee systemctl docker apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
 for u in apache2 httpd; do systemctl is-active --quiet $u 2>/dev/null && printf 'apache\t%s\n' $u; done
 for c in apache2ctl apachectl httpd; do command -v $c >/dev/null 2>&1 && printf 'ctl\t%s\n' $c; done
 for d in /etc/apache2/ports.conf /etc/apache2/sites-enabled /etc/apache2/conf-enabled /etc/apache2/vhosts.d /etc/apache2/conf.d /etc/httpd/conf /etc/httpd/conf.d; do [ -e $d ] && printf 'conf\t%s\n' $d; done
@@ -58,7 +58,9 @@ for p in /proc/[0-9]*; do
   pp=$(sed -n 's/^PPid:[[:space:]]*//p' $p/status 2>/dev/null)
   grep -qaE 'gunicorn|hypercorn' /proc/$pp/cmdline 2>/dev/null && continue
   u=$(sed -n 's#.*/\([^/]*\)\.service$#\1#p' $p/cgroup 2>/dev/null | head -n 1)
-  printf 'py\t%s\t%s\t%s\n' "${p#/proc/}" "$u" "$(tr '\000\t\n' '\037  ' < $p/cmdline)"
+  c=$(grep -oE 'docker[-/][0-9a-f]{64}' $p/cgroup 2>/dev/null | head -n 1 | grep -oE '[0-9a-f]{64}')
+  [ -z "$c" ] || u=''
+  printf 'py\t%s\t%s\t%s\t%s\n' "${p#/proc/}" "$u" "$(tr '\000\t\n' '\037  ' < $p/cmdline)" "$c"
 done
 exit 0
 `
@@ -94,7 +96,7 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 	var apache, ctl string
 	var confs []string
 	type tc struct{ base, unit string }
-	type py struct{ pid, unit, cmd string }
+	type py struct{ pid, unit, cmd, container string }
 	var pys []py
 	var tomcats []tc
 	seen := map[string]bool{}
@@ -119,8 +121,8 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 		case f[0] == "tomcat" && len(f) == 3 && !seen[f[1]]:
 			seen[f[1]] = true
 			tomcats = append(tomcats, tc{f[1], f[2]})
-		case f[0] == "py" && len(f) == 4:
-			pys = append(pys, py{f[1], f[2], f[3]})
+		case f[0] == "py" && len(f) == 5:
+			pys = append(pys, py{f[1], f[2], f[3], f[4]})
 		}
 	}
 	if !systemd {
@@ -175,7 +177,7 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 		}
 	}
 	for _, p := range pys {
-		b, reason, note := h.pythonBinding(ctx, p.pid, p.unit, p.cmd)
+		b, reason, note := h.pythonBinding(ctx, p.pid, p.unit, p.cmd, p.container)
 		if note != "" {
 			res.Notes = append(res.Notes, note)
 			continue
@@ -258,6 +260,8 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 	}
 	if b.Type == "apache" {
 		r.Rules = append(r.Rules, "(root) "+b.Ctl+" -t", "(root) systemctl reload "+b.Unit)
+	} else if b.Container != "" {
+		r.Rules = append(r.Rules, "(root) docker restart "+b.Container, "(root) docker inspect -f {{.State.Running}} "+b.Container)
 	} else if b.Type == "gunicorn" {
 		r.Rules = append(r.Rules, "(root) systemctl reload-or-restart "+b.Unit)
 	} else if b.Unit != "" {

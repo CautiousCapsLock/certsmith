@@ -112,6 +112,9 @@ type binding struct {
 	Name  string `json:"name,omitempty"`
 	Port  string `json:"port"`
 	Ctl   string `json:"ctl,omitempty"` // apache: the program that tests its configuration
+	// Container is the Docker container the server runs in, instead of a systemd unit. Its files are the
+	// host side of the folders mounted into it.
+	Container string `json:"container,omitempty"`
 
 	Cert  string `json:"cert,omitempty"`
 	Key   string `json:"key,omitempty"` // empty: the key is in the certificate file
@@ -124,11 +127,12 @@ type binding struct {
 }
 
 var (
-	pathRe  = regexp.MustCompile(`^/[A-Za-z0-9@._/+-]+$`)
-	unitRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._-]*$`)
-	userRe  = regexp.MustCompile(`^[a-z_][a-z0-9_-]*\$?$`)
-	aliasRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]*$`)
-	nameRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+	pathRe      = regexp.MustCompile(`^/[A-Za-z0-9@._/+-]+$`)
+	containerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	unitRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._-]*$`)
+	userRe      = regexp.MustCompile(`^[a-z_][a-z0-9_-]*\$?$`)
+	aliasRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]*$`)
+	nameRe      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 )
 
 func goodPath(p string) bool {
@@ -140,7 +144,12 @@ func (b binding) check() error {
 	if b.Type != "apache" && b.Type != "tomcat" && b.Type != "gunicorn" && b.Type != "hypercorn" {
 		return bad("the type")
 	}
-	if !unitRe.MatchString(b.Unit) {
+	switch {
+	case b.Container != "":
+		if b.Unit != "" || !containerRe.MatchString(b.Container) || (b.Type != "gunicorn" && b.Type != "hypercorn") {
+			return bad("the container")
+		}
+	case !unitRe.MatchString(b.Unit):
 		return bad("the service name")
 	}
 	if n, err := strconv.Atoi(b.Port); err != nil || n < 1 || n > 65535 {
@@ -170,6 +179,14 @@ func (b binding) check() error {
 		seen[p] = true
 	}
 	return nil
+}
+
+// service is what is reloaded or restarted: a systemd unit, or a container.
+func (b binding) service() string {
+	if b.Container != "" {
+		return "container " + b.Container
+	}
+	return b.Unit
 }
 
 func (b binding) files() []string {
@@ -282,10 +299,14 @@ func writer(p string, st []fileStat) (string, error) {
 	if st[0].uid == "0" {
 		return "", nil
 	}
-	if !userRe.MatchString(st[0].owner) {
-		return "", fmt.Errorf("the owner of %s cannot be used", p)
+	if userRe.MatchString(st[0].owner) {
+		return st[0].owner, nil
 	}
-	return st[0].owner, nil
+	// a file of an account the host does not name, as in a container's mounted folder: sudo takes its number
+	if _, err := strconv.Atoi(st[0].uid); err == nil && st[0].owner == "UNKNOWN" {
+		return "#" + st[0].uid, nil
+	}
+	return "", fmt.Errorf("the owner of %s cannot be used", p)
 }
 
 func (s *sshHost) writerOf(ctx context.Context, p string) (string, error) {
@@ -347,11 +368,11 @@ func (linuxTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugin.
 	byUnit := map[string]*service{}
 	seen := map[string]*change{}
 	for _, x := range bs {
-		sv := byUnit[x.Unit]
+		sv := byUnit[x.service()]
 		if sv == nil {
 			sv = &service{}
-			byUnit[x.Unit] = sv
-			units = append(units, x.Unit)
+			byUnit[x.service()] = sv
+			units = append(units, x.service())
 		}
 		sv.bs = append(sv.bs, x)
 		want, err := h.contents(ctx, cfg, x, b)
@@ -480,6 +501,22 @@ func (h *sshHost) testConfig(ctx context.Context, x binding) error {
 // apply makes the service use its files: Apache reads them again on a reload, Gunicorn when its workers are
 // reloaded, Tomcat and Hypercorn only when they start.
 func (h *sshHost) apply(ctx context.Context, x binding) error {
+	if x.Container != "" {
+		// a container is started again with what its mounted folders now hold
+		if _, err := h.priv(ctx, "", nil, "docker", "restart", x.Container); err != nil {
+			return fmt.Errorf("restart: %w", err)
+		}
+		select {
+		case <-time.After(linuxServeRetry):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		out, err := h.priv(ctx, "", nil, "docker", "inspect", "-f", "{{.State.Running}}", x.Container)
+		if err != nil || strings.TrimSpace(string(out)) != "true" {
+			return fmt.Errorf("the container %s is not running after the restart", x.Container)
+		}
+		return nil
+	}
 	verb := "reload"
 	switch x.Type {
 	case "tomcat", "hypercorn":

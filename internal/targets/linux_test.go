@@ -95,6 +95,7 @@ func newFakeLinux(t *testing.T) (*fakeLinux, map[string]string) {
 		cert: dir + "/etc/web.pem", key: dir + "/etc/web.key", oldC: old.FullChain, oldK: old.KeyPEM}
 	f.file("bin/sudo", fakeSudo, 0o755)
 	f.file("bin/apache2ctl", "#!/bin/sh\n[ ! -f \"$(dirname \"$0\")/../badconf\" ] || { echo 'Syntax error' >&2; exit 1; }\n", 0o755)
+	f.file("bin/docker", "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../docker\"\ncase $1 in inspect) [ -f \"$(dirname \"$0\")/../stopped\" ] && echo false || echo true ;; esac\n", 0o755)
 	f.file("bin/systemctl", "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../systemctl\"\n[ ! -f \"$(dirname \"$0\")/../fail-$1\" ]\n", 0o755)
 	if o, err := exec.Command("stat", "-c", "%f", "/").CombinedOutput(); err != nil { // not GNU or busybox (a Mac)
 		_ = o
@@ -231,7 +232,7 @@ func (f *fakeLinux) serve(c net.Conn) {
 							st = uint32(max(cmd.ProcessState.ExitCode(), 1))
 						}
 					}
-					if strings.Contains(p.Command, "systemctl re") && st == 0 && !f.stuck {
+					if (strings.Contains(p.Command, "systemctl re") || strings.Contains(p.Command, "docker restart")) && st == 0 && !f.stuck {
 						if k, err := tls.LoadX509KeyPair(f.cert, f.key); err == nil {
 							f.mu.Lock()
 							f.served = &k

@@ -47,14 +47,14 @@ func TestRealLinuxServer(t *testing.T) {
 		t.Log(f.System, f.Notes)
 		j, _ := json.Marshal(bs)
 		cfg["bindings"] = string(j)
-		if len(bs) != 5 {
-			t.Fatalf("expected Apache, a Tomcat keystore, Tomcat PEM files, Gunicorn and Hypercorn, found %d", len(bs))
+		if len(bs) != 6 {
+			t.Fatalf("expected Apache, a Tomcat keystore, Tomcat PEM files, Gunicorn, Hypercorn and Hypercorn in Docker, found %d", len(bs))
 		}
 		return f.Rows
 	}
 	rows := tick()
 	owner := func() string {
-		o, _ := exec.Command("sudo", "stat", "-c", "%n %U:%G %a", "/etc/ssl/cs/web.pem", "/etc/ssl/cs/web.key", "/etc/tomcat10/cs.p12", "/opt/cs/app.pem", "/opt/cs/app.key", "/etc/ssl/cs/gu.key", "/opt/pyapp/tls/hc.pem", "/opt/pyapp/tls/hc.key").CombinedOutput()
+		o, _ := exec.Command("sudo", "stat", "-c", "%n %U:%G %a", "/etc/ssl/cs/web.pem", "/etc/ssl/cs/web.key", "/etc/tomcat10/cs.p12", "/opt/cs/app.pem", "/opt/cs/app.key", "/etc/ssl/cs/gu.key", "/opt/pyapp/tls/hc.pem", "/opt/pyapp/tls/hc.key", "/srv/hcd/tls/c.pem", "/srv/hcd/tls/k.pem").CombinedOutput()
 		return string(o)
 	}
 	before := owner()

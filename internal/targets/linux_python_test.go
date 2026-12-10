@@ -56,3 +56,63 @@ func TestLinuxGunicornIsReloadedNotRestarted(t *testing.T) {
 		t.Error("an unknown type was accepted")
 	}
 }
+
+func TestAContainersPathsAndPortsAreThoseOfTheHost(t *testing.T) {
+	c := &dockerContainer{name: "hc", workDir: "/app", ports: map[string]string{"8443": "9443"},
+		mounts: []struct{ src, dst string }{{"/srv/hc", "/app"}, {"/srv/hc-tls", "/app/tls"}}}
+	for in, want := range map[string]string{"/app/tls/c.pem": "/srv/hc-tls/c.pem", "/app/main.py": "/srv/hc/main.py", "/app/tls": "/srv/hc-tls"} {
+		if got, ok := c.hostPath(in); !ok || got != want {
+			t.Errorf("%s: %s", in, got)
+		}
+	}
+	if _, ok := c.hostPath("/etc/ssl/c.pem"); ok {
+		t.Error("a file in the image has no place on the host")
+	}
+	if _, ok := c.hostPath("/apple/c.pem"); ok {
+		t.Error("/apple is not inside /app")
+	}
+	if c.hostPort("8443") != "9443" || c.hostPort("8000") != "8000" {
+		t.Error("ports")
+	}
+	c.hostNetwork = true
+	if c.hostPort("8443") != "8443" {
+		t.Error("host network")
+	}
+}
+
+func TestLinuxAContainerIsRestartedWithDocker(t *testing.T) {
+	f, cfg := newFakeLinux(t)
+	x := f.apache()
+	x.Type, x.Unit, x.Ctl, x.Container, x.Where = "hypercorn", "", "", "hc-app", "Hypercorn container hc-app:"+x.Port
+	f.choose(cfg, x)
+	b, _ := realisticBundle(t)
+	if msg, err := (linuxTarget{}).Deploy(context.Background(), cfg, b); err != nil || strings.Contains(msg, "not checked") {
+		t.Fatalf("%q %v", msg, err)
+	}
+	if got := f.read("docker"); !strings.Contains(got, "restart hc-app") || f.read("systemctl") != "" {
+		t.Errorf("docker %q systemctl %q", got, f.read("systemctl"))
+	}
+	// a container that does not come back: the old files go back, and it is restarted with them
+	f.file("stopped", "", 0o600)
+	n, _ := realisticBundle(t)
+	if _, err := (linuxTarget{}).Deploy(context.Background(), cfg, n); err == nil || !strings.Contains(err.Error(), "not running after the restart") {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(f.read("etc/web.pem"), string(b.CertPEM[:40])) {
+		t.Error("the previous files were not put back")
+	}
+	for _, bad := range []binding{{Container: "a;b"}, {Container: "hc", Unit: "x"}, {Container: "hc", Type: "apache"}} {
+		y := x
+		y.Container, y.Unit = bad.Container, bad.Unit
+		if bad.Type != "" {
+			y.Type = bad.Type
+		}
+		f.choose(cfg, y)
+		if _, err := (linuxTarget{}).Deploy(context.Background(), cfg, b); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if as, err := writer("/a/b", []fileStat{{0o100600, "1000", "UNKNOWN"}, {0o040755, "0", "root"}, {0o040755, "0", "root"}}); err != nil || as != "#1000" {
+		t.Errorf("a container's numeric owner: %q %v", as, err)
+	}
+}

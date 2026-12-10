@@ -73,10 +73,17 @@ WantedBy=multi-user.target
 END
 sudo systemctl daemon-reload
 sudo systemctl start gunicorn-app hypercorn-app
-for p in 443 8443 9443 8101 8102; do
+
+# Hypercorn in a Docker container: its certificate in a folder mounted from this machine, its port published
+# on another one
+sudo install -d -m 755 /srv/hcd/tls
+new /srv/hcd/tls/c.pem /srv/hcd/tls/k.pem
+sudo docker run -d --name hc-docker -p 8103:8443 -w /app -v /srv/hcd/tls:/app/tls:ro -v /opt/pyapp/app.py:/app/app.py:ro \
+  python:3.13-slim sh -c 'pip install -q hypercorn && exec hypercorn --bind 0.0.0.0:8443 --certfile tls/c.pem --keyfile tls/k.pem app:asgi' >/dev/null
+for p in 443 8443 9443 8101 8102 8103; do
   i=0
   until openssl s_client -connect "localhost:$p" </dev/null >/dev/null 2>&1; do
-    i=$((i + 1)); [ $i -lt 60 ] || { sudo journalctl -u tomcat10 -n 60 --no-pager; echo "nothing serves on $p" >&2; exit 1; }
+    i=$((i + 1)); [ $i -lt 180 ] || { sudo journalctl -u tomcat10 -n 60 --no-pager; echo "nothing serves on $p" >&2; exit 1; }
     sleep 1
   done
 done

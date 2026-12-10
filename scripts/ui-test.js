@@ -88,10 +88,10 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     assert(await page.getByText(/SHA256:/).count() > 0, 'the fingerprint is shown');
     await page.getByRole('button', { name: 'Trust this key' }).click();
     await m.getByText('sudo works').waitFor({ timeout: 30000 });
-    await m.getByText('5 certificates found').waitFor({ timeout: 60000 });
+    await m.getByText('6 certificates found').waitFor({ timeout: 60000 });
     assert(true, 'the certificates are found');
     const boxes = m.locator('table.ztna input[type=checkbox]');
-    for (let i = 0; i < 5; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
+    for (let i = 0; i < 6; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
     await m.getByText('Limit what this account may do with sudo').click();
     assert(/cs-web ALL=\(tomcat\) \S*tee -- \/opt\/cs\/app\.pem/.test(await m.locator('details.howto pre').last().innerText()), 'the sudo rules are shown');
     await page.screenshot({ path: '/tmp/ui-target.png', fullPage: true });
