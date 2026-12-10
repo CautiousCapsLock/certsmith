@@ -329,7 +329,7 @@ func (i *Issuer) account(dirURL, email, kid string) (*legoUser, string, error) {
 	}
 	u := &legoUser{email: email}
 	keyPath := filepath.Join(dir, "account.key")
-	if b, err := os.ReadFile(keyPath); err == nil {
+	if b, err := readKey(keyPath); err == nil {
 		blk, _ := pem.Decode(b)
 		if blk == nil {
 			return nil, "", errors.New("corrupt account key")
@@ -345,7 +345,7 @@ func (i *Issuer) account(dirURL, email, kid string) (*legoUser, string, error) {
 			return nil, "", err
 		}
 		der, _ := x509.MarshalECPrivateKey(k)
-		if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		if err := writeKey(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})); err != nil {
 			return nil, "", err
 		}
 		u.key = k
@@ -530,7 +530,7 @@ func (i *Issuer) testCA() (*x509.Certificate, crypto.Signer, []byte, error) {
 	dir := filepath.Join(i.DataDir, "selfsigned-ca")
 	certPath, keyPath := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca.key")
 	if cb, err := os.ReadFile(certPath); err == nil {
-		kb, err := os.ReadFile(keyPath)
+		kb, err := readKey(keyPath)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -572,7 +572,7 @@ func (i *Issuer) testCA() (*x509.Certificate, crypto.Signer, []byte, error) {
 	if err := os.WriteFile(certPath, cpem, 0o644); err != nil {
 		return nil, nil, nil, err
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder}), 0o600); err != nil {
+	if err := writeKey(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kder})); err != nil {
 		return nil, nil, nil, err
 	}
 	return c, k, cpem, nil

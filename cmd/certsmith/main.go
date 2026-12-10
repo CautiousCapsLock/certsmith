@@ -32,6 +32,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/CautiousCapsLock/certsmith/internal/acme"
 	"github.com/CautiousCapsLock/certsmith/internal/engine"
 	"github.com/CautiousCapsLock/certsmith/internal/model"
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
@@ -134,6 +135,14 @@ func run(log *slog.Logger, data, listen, tlsDir string, noTLS bool, redirect str
 	box, err := secret.Open(data)
 	if err != nil {
 		return err
+	}
+	// every private key is kept sealed with the master key; keys written in clear by an earlier version are
+	// sealed now
+	acme.UseSealer(box)
+	if n, err := acme.SealKeys(data); err != nil {
+		return fmt.Errorf("seal private keys: %w", err)
+	} else if n > 0 {
+		log.Info("private keys sealed with the master key", "count", n)
 	}
 	st, err := store.Open(data)
 	if err != nil {

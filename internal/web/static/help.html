@@ -299,7 +299,7 @@
 <table class="ref">
   <tr><th>File or folder</th><th>Contains</th></tr>
   <tr><td><code>db.json</code></td><td>Providers, certificates, targets, settings and users (secrets inside are encrypted).</td></tr>
-  <tr><td><code>master.key</code></td><td>The key that decrypts every stored token and password. <strong>Without it, the stored credentials cannot be recovered.</strong> Keep it with the backup.</td></tr>
+  <tr><td><code>master.key</code></td><td>The key that decrypts every stored token, password and private key. <strong>Without it, neither the stored credentials nor the private keys can be recovered.</strong> Keep it with the backup.</td></tr>
   <tr><td><code>session.key</code></td><td>Signs login sessions. Losing it only signs everyone out.</td></tr>
   <tr><td><code>acme/</code>, <code>certs/</code>, <code>targets/</code>, <code>ui-tls/</code></td><td>ACME account keys, issued certificates and keys, the API call history, and this page's own certificate.</td></tr>
 </table>

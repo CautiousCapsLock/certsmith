@@ -174,11 +174,11 @@ All state is in `/var/lib/certsmith`. Back up the whole directory and store the 
 
 ## Security
 
-- Stored credentials are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is kept beside the data (or in `CERTSMITH_MASTER_KEY`). It protects a copy of the database, not a compromised host.
+- Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is kept beside the data (or in `CERTSMITH_MASTER_KEY`). It protects a copy of the database, not a compromised host.
 - There are no default credentials. Passwords are stored as bcrypt hashes. Failed sign-ins are rate-limited per address and per user.
 - Sessions use a signed, HttpOnly, SameSite=Strict cookie, expire after 12 hours, and end at sign-out and on a password change. State-changing requests require a custom header. Downloading a private key and changing users or passwords require the signed-in user's own password again.
 - The web interface sends a restrictive Content-Security-Policy and renders all data as text. The daemon runs unprivileged under a sandboxed systemd unit.
-- Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted and never returned to the browser; the PKCS#12 password is not kept.
+- Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted, like every other, and never returned to the browser; the PKCS#12 password is not kept.
 - Device API accounts should be restricted to the CertSmith server's address (for example Trusted Hosts on a FortiGate). Update that restriction before changing the server's address.
 - The only outbound request other than to a certificate authority, DNS provider or managed device is the daily release check: one request to `api.github.com`, carrying nothing that identifies the installation. It can be switched off in Settings.
 - Until the first administrator exists, anyone who can reach the web interface can create it. Complete the setup wizard first and restrict the address with `--allow-from`. All users are administrators; there are no roles.

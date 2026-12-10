@@ -57,7 +57,7 @@ they matter for your deployment.
 - **First visitor.** Until the first user exists, anyone who can reach the web interface can create it. Finish the
   setup wizard straight away, and restrict the address with `--allow-from` or a firewall.
 - **One role.** Every user is an administrator, and can manage users, credentials and targets.
-- **The key beside the lock.** Stored credentials are encrypted with a key kept in the data directory (or in
+- **The key beside the lock.** Stored credentials and private keys are encrypted with a key kept in the data directory (or in
   `CERTSMITH_MASTER_KEY`). That protects a copy of `db.json`; it does not protect a host an attacker already controls.
   Treat the whole data directory, and its backups, as secret.
 - **Sign-in throttle.** Failed sign-ins are counted in memory per address and per account, 8 in 10 minutes, and
