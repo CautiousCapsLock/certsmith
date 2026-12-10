@@ -1,7 +1,9 @@
 // Package secret encrypts credentials at rest with AES-256-GCM.
 //
-// The key comes from CERTSMITH_MASTER_KEY (64 hex chars) or, failing that, a
-// key file generated on first start in the data directory.
+// The key comes, in this order, from CERTSMITH_MASTER_KEY (64 hex chars), from the systemd credential
+// "certsmith-master-key" (sealed by the installer, opened by systemd for the service only), or from the key
+// file in the data directory. A new key is made only for a data directory that holds nothing yet: one that
+// already holds encrypted data and no key is an error, not a fresh start.
 package secret
 
 import (
@@ -25,13 +27,38 @@ const Mask = "********"
 
 type Box struct{ aead cipher.AEAD }
 
+// CredentialName is the systemd credential that holds the master key.
+const CredentialName = "certsmith-master-key"
+
+// used reports whether a data directory already holds data a new key could not open.
+func used(dataDir string) bool {
+	for _, p := range []string{"db.json", "certs", "acme"} {
+		if _, err := os.Stat(filepath.Join(dataDir, p)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func Open(dataDir string) (*Box, error) {
 	keyHex := strings.TrimSpace(os.Getenv("CERTSMITH_MASTER_KEY"))
+	if keyHex == "" {
+		if dir := os.Getenv("CREDENTIALS_DIRECTORY"); dir != "" {
+			if b, err := os.ReadFile(filepath.Join(dir, CredentialName)); err == nil {
+				keyHex = strings.TrimSpace(string(b))
+			}
+		}
+	}
 	if keyHex == "" {
 		path := filepath.Join(dataDir, "master.key")
 		b, err := os.ReadFile(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			if used(dataDir) {
+				return nil, errors.New("the master key is missing: this data directory holds encrypted data, and no key was found " +
+					"(in CERTSMITH_MASTER_KEY, the systemd credential " + CredentialName + ", or " + path + "). " +
+					"Restore it from the recovery key; a new key would open none of it")
+			}
 			raw := make([]byte, 32)
 			if _, err := rand.Read(raw); err != nil {
 				return nil, err

@@ -37,9 +37,15 @@ stub hostname   'echo "${STUB_ADDRS:-192.0.2.10}"'
 stub sshd       'echo "port 22"'
 stub dpkg       '[ -n "${STUB_HAS_UU:-}" ]'
 stub id         'if [ "${1:-}" = certsmith ]; then [ -z "${STUB_NOUSER:-}" ]; exit; fi; exec /usr/bin/id "$@"'
+stub systemd-creds '"$LOGIT"
+case $1 in
+  encrypt) [ -z "${STUB_CREDS_FAIL:-}" ] || exit 1; { printf SEALED:; cat; } > "$4" ;;
+  decrypt) if [ -n "${STUB_CREDS_BAD:-}" ]; then echo other; else sed s/^SEALED:// "$3"; fi ;;
+esac'
 stub ss         'case "$*" in
   *p*) echo "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))" ;;
-  *)   [ -z "${STUB_LISTEN:-}" ] || echo "LISTEN 0 4096 0.0.0.0:$STUB_LISTEN 0.0.0.0:*" ;;
+  *)   if [ -n "${STUB_SEAL_NOSTART:-}" ] && [ -f "$CERTSMITH_ROOT/var/lib/certsmith/master.key.sealing" ]; then exit 0; fi
+       [ -z "${STUB_LISTEN:-}" ] || echo "LISTEN 0 4096 0.0.0.0:$STUB_LISTEN 0.0.0.0:*" ;;
 esac'
 stub ufw        "$LOGIT"'
 if [ -n "${STUB_UFW_FAIL:-}" ] && echo "$*" | grep -q -- "$STUB_UFW_FAIL"; then echo "ERROR: simulated failure"; exit 1; fi
@@ -56,6 +62,7 @@ newcase() { # name
   cp "$here/deploy/install.sh" "$here"/deploy/certsmith*.service "$here/deploy/certsmith-update.path" "$REL/"
   printf '#!/bin/sh\necho 9.9.9\n' > "$REL/certsmith-linux-amd64"; chmod +x "$REL/certsmith-linux-amd64"
   echo "third-party notices" > "$REL/THIRD_PARTY_NOTICES.txt"
+  unset STUB_CREDS_FAIL STUB_CREDS_BAD STUB_SEAL_NOSTART
   unset STUB_UFW STUB_UFW_HAS STUB_UFW_FAIL STUB_LISTEN STUB_ADDRS STUB_HAS_UU STUB_NOUSER
 }
 run() { # installer arguments
@@ -261,6 +268,44 @@ suite() {
   newcase badopt
   run --frobnicate
   [ "$RC" -ne 0 ] && pass "rejects an unknown option" || fail "rejects an unknown option"
+
+  # ---- the master key, sealed ----
+  K=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  KF="$R/var/lib/certsmith/master.key"
+  sealed_setup() { legacy_install "-listen 0.0.0.0:8443"; KF="$R/var/lib/certsmith/master.key"; echo "$K" > "$KF"; }
+  CRED() { echo "$R/etc/credstore.encrypted/certsmith-master-key"; }
+  newcase seal; sealed_setup
+  STUB_LISTEN=8443 run
+  [ "$RC" -eq 0 ] && pass "an upgrade seals the master key" || fail "an upgrade seals the master key" "$OUT"
+  [ ! -e "$KF" ] && [ ! -e "$KF.sealing" ] && pass "the key file leaves the data directory" || fail "the key file leaves the data directory"
+  [ "$(cat "$(CRED)")" = "SEALED:$K" ] && pass "the sealed key is the same key" || fail "the sealed key is the same key"
+  check "the service is given the sealed key" grep -q '^LoadCredentialEncrypted=certsmith-master-key:/etc/credstore.encrypted/certsmith-master-key$' "$R/etc/systemd/system/certsmith.service.d/master-key.conf"
+  check "a recovery key is written" grep -q "  $K" "$R/root/certsmith-recovery-key.txt"
+  case "$(ls -l "$R/root/certsmith-recovery-key.txt")" in -rw-------*) pass "only root can read it" ;; *) fail "only root can read it" ;; esac
+  case "$OUT" in *"Recovery key:"*) pass "and says where it is" ;; *) fail "and says where it is" "$OUT" ;; esac
+  : > "$LOG"; STUB_LISTEN=8443 run
+  [ "$RC" -eq 0 ] && ! logged "systemd-creds encrypt" && pass "a second run leaves the sealed key alone" || fail "a second run leaves the sealed key alone"
+  newcase sealuninst; sealed_setup; STUB_LISTEN=8443 run; run --uninstall
+  [ "$(cat "$KF" 2>/dev/null)" = "$K" ] && [ ! -e "$(CRED)" ] && pass "uninstalling puts the key back with the data" || fail "uninstalling puts the key back with the data" "$OUT"
+  newcase sealpurge; sealed_setup; STUB_LISTEN=8443 run; echo no | run --uninstall --purge --yes
+  [ ! -e "$(CRED)" ] && pass "--purge removes the sealed key" || fail "--purge removes the sealed key"
+  newcase noseal; sealed_setup; STUB_LISTEN=8443 run --no-seal-key
+  [ "$(cat "$KF")" = "$K" ] && [ ! -e "$(CRED)" ] && pass "--no-seal-key leaves the key file" || fail "--no-seal-key leaves the key file"
+  newcase envkey; sealed_setup; mkdir -p "$R/etc/certsmith"; echo "CERTSMITH_MASTER_KEY=$K" > "$R/etc/certsmith/certsmith.env"; STUB_LISTEN=8443 run
+  [ -f "$KF" ] && [ ! -e "$(CRED)" ] && pass "a key given in the environment is left alone" || fail "a key given in the environment is left alone"
+  for c in CREDS_FAIL CREDS_BAD SEAL_NOSTART; do
+    newcase "seal$c"; sealed_setup
+    eval "STUB_$c=1"; export "STUB_$c"
+    STUB_LISTEN=8443 run
+    unset "STUB_$c"
+    [ "$(cat "$KF" 2>/dev/null)" = "$K" ] && [ ! -e "$(CRED)" ] && [ ! -e "$R/etc/systemd/system/certsmith.service.d/master-key.conf" ] \
+      && pass "when sealing fails ($c) the key file stays and nothing else changes" || fail "when sealing fails ($c) the key file stays and nothing else changes" "$OUT"
+    case "$OUT" in *warning*) pass "and it is said ($c)" ;; *) fail "and it is said ($c)" "$OUT" ;; esac
+  done
+  newcase sealfresh; KF="$R/var/lib/certsmith/master.key"
+  STUB_LISTEN=443 run
+  [ -f "$(CRED)" ] && [ ! -e "$KF" ] && pass "a new installation is sealed from the start" || fail "a new installation is sealed from the start" "$OUT"
+  [ "$(sed s/^SEALED:// "$(CRED)" | tr -d '\n' | wc -c | tr -d ' ')" = 64 ] && pass "with a key of 32 random bytes" || fail "with a key of 32 random bytes"
 
   newcase rollback
   legacy_install "-listen 0.0.0.0:8443"

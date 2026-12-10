@@ -57,9 +57,14 @@ they matter for your deployment.
 - **First visitor.** Until the first user exists, anyone who can reach the web interface can create it. Finish the
   setup wizard straight away, and restrict the address with `--allow-from` or a firewall.
 - **One role.** Every user is an administrator, and can manage users, credentials and targets.
-- **The key beside the lock.** Stored credentials and private keys are encrypted with a key kept in the data directory (or in
-  `CERTSMITH_MASTER_KEY`). That protects a copy of `db.json`; it does not protect a host an attacker already controls.
-  Treat the whole data directory, and its backups, as secret.
+- **The master key.** Stored credentials and private keys are encrypted with one master key. The installer seals it
+  with `systemd-creds`: to the machine's TPM where it has one (a Proxmox VM can be given one), otherwise to the host's
+  own credential key in `/var/lib/systemd/credential.secret`. systemd opens it for the service alone at start; it is
+  not in the data directory. A copy of the data directory, or a backup of it, is therefore useless on its own. A
+  backup of the whole machine (a container or VM image) carries the host key and, without a TPM, the means to open
+  it: treat those as secret. The installer writes a recovery key to `/root/certsmith-recovery-key.txt` once; move it
+  somewhere safe and delete it there. `--no-seal-key` keeps the key as a file. None of this protects a host an
+  attacker already controls as root: the key has to be opened for CertSmith to work.
 - **Sign-in throttle.** Failed sign-ins are counted in memory per address and per account, 8 in 10 minutes, and
   a restart clears them. Behind a reverse proxy, list the proxy under Settings, Trusted proxies; otherwise every
   client shares one address and the throttle is shared too. Anyone can lock an account for ten minutes by failing.

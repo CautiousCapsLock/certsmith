@@ -116,6 +116,7 @@ An upgrade replaces the program and the unit file only. The listen address, fire
 | `--firewall`, `--no-firewall` | Apply firewall rules on an upgrade, or never modify the firewall. |
 | `--http-redirect`, `--no-http-redirect` | Enable or disable the port 80 redirect. On by default for a new installation that listens on 443. |
 | `--no-auto-updates` | Do not enable unattended security updates. |
+| `--no-seal-key` | Keep the master key as a file in the data directory instead of sealing it with `systemd-creds`. |
 | `--harden` | Install a kernel network hardening file, `/etc/sysctl.d/90-certsmith-hardening.conf`. Opt-in: reverse-path filtering can affect hosts with asymmetric routing. |
 | `--binary PATH` | Install a specific program file instead of the one in the archive. A bare path argument has the same effect. |
 | `--uninstall` | Stop and remove the service. Data in `/var/lib/certsmith` is kept. |
@@ -170,11 +171,11 @@ This sets a new random password for the user and prints it. `-user NAME` selects
 
 ## Data and backup
 
-All state is in `/var/lib/certsmith`. Back up the whole directory and store the backup securely: it contains private keys. `master.key` decrypts every stored credential and cannot be recovered if lost.
+All state is in `/var/lib/certsmith`. Back up the whole directory and store the backup securely: it contains private keys. The master key decrypts every stored credential and private key and cannot be recovered if lost: keep the recovery key (`/root/certsmith-recovery-key.txt`, written once by the installer) somewhere safe, apart from the backups.
 
 ## Security
 
-- Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is kept beside the data (or in `CERTSMITH_MASTER_KEY`). It protects a copy of the database, not a compromised host.
+- Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is sealed by `systemd-creds` (to the TPM where the machine has one), not kept with the data; a recovery key is written once to `/root/certsmith-recovery-key.txt`. A copy of the data directory alone opens nothing. It does not protect a compromised host.
 - There are no default credentials. Passwords are stored as bcrypt hashes. Failed sign-ins are rate-limited per address and per user.
 - Sessions use a signed, HttpOnly, SameSite=Strict cookie, expire after 12 hours, and end at sign-out and on a password change. State-changing requests require a custom header. Downloading a private key and changing users or passwords require the signed-in user's own password again.
 - The web interface sends a restrictive Content-Security-Policy and renders all data as text. The daemon runs unprivileged under a sandboxed systemd unit.

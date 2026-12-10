@@ -38,6 +38,11 @@ sudo sh ./install.sh --listen 127.0.0.1:8443 --no-firewall --no-auto-updates
 echo "CERTSMITH_UPDATE_API=http://127.0.0.1:$PORT" | sudo tee -a /etc/certsmith/certsmith.env >/dev/null
 sudo systemctl restart certsmith
 systemctl is-active certsmith-update.path
+# the master key is sealed by systemd-creds and has left the data directory
+sudo test -f /etc/credstore.encrypted/certsmith-master-key || { echo "FAIL: the master key was not sealed" >&2; exit 1; }
+! sudo test -e /var/lib/certsmith/master.key || { echo "FAIL: master.key is still in the data directory" >&2; exit 1; }
+[ "$(sudo stat -c '%a %U' /root/certsmith-recovery-key.txt)" = "600 root" ] || { echo "FAIL: the recovery key file" >&2; exit 1; }
+sudo grep -qE '^  [0-9a-f]{64}$' /root/certsmith-recovery-key.txt || { echo "FAIL: no key in the recovery file" >&2; exit 1; }
 
 api() { curl -sk -c "$W/jar" -b "$W/jar" -H 'X-Certsmith: 1' -H 'Content-Type: application/json' -X "$1" "https://127.0.0.1:8443$2" ${3:+-d "$3"}; }
 up() { i=0; until curl -sk https://127.0.0.1:8443/ >/dev/null; do i=$((i + 1)); [ $i -lt 60 ] || { echo "CertSmith is not up" >&2; exit 1; }; sleep 1; done; }
@@ -68,6 +73,9 @@ try 0.0.2 done 0.0.2
 try 0.0.3 failed 0.0.2
 try 0.0.4 failed 0.0.2
 api GET /api/state | grep -q '"me":"admin"' || fail "the data did not survive"
+# still sealed after three updates, and the key in the recovery file is the one that opens the data
+! sudo test -e /var/lib/certsmith/master.key || fail "an update put master.key back"
+[ "$(sudo systemd-creds decrypt --name=certsmith-master-key /etc/credstore.encrypted/certsmith-master-key -)" = "$(sudo sed -n 's/^  \([0-9a-f]\{64\}\)$/\1/p' /root/certsmith-recovery-key.txt)" ] || fail "the recovery key is not the sealed key"
 sudo sh -c 'ls -l /var/backups/certsmith && tar tzf "$(ls /var/backups/certsmith/before-0.0.2-* | head -1)" | grep -x db.json'
 [ "$(sudo stat -c '%a %U' /var/backups/certsmith)" = "700 root" ] || fail "the backups can be read by others"
 # a request written by the service's account for an older version is refused
