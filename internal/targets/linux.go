@@ -106,7 +106,7 @@ func (linuxTarget) Descriptor() plugin.Descriptor {
 // user. It is stored with the target, and everything in it is checked again before it is used.
 type binding struct {
 	ID    string `json:"id"`
-	Type  string `json:"type"` // apache | tomcat | gunicorn | hypercorn
+	Type  string `json:"type"` // apache | tomcat | gunicorn | hypercorn | files
 	Unit  string `json:"unit"`
 	Where string `json:"where"`
 	Name  string `json:"name,omitempty"`
@@ -124,6 +124,10 @@ type binding struct {
 	Alias     string `json:"alias,omitempty"`
 	ServerXML string `json:"server_xml,omitempty"` // where the keystore's password is read from
 	Connector int    `json:"connector,omitempty"`  // which keystore setting in it, counted from 1
+
+	// Manual is a "files" service entered by hand: certificate files that any server reads, and what to
+	// restart (a systemd unit, a container, or nothing). Discovery shows it again with what is there now.
+	Manual bool `json:"manual,omitempty"`
 }
 
 var (
@@ -141,19 +145,23 @@ func goodPath(p string) bool {
 
 func (b binding) check() error {
 	bad := func(what string) error { return fmt.Errorf("%s: %s cannot be used", b.Where, what) }
-	if b.Type != "apache" && b.Type != "tomcat" && b.Type != "gunicorn" && b.Type != "hypercorn" {
+	if b.Type != "apache" && b.Type != "tomcat" && b.Type != "gunicorn" && b.Type != "hypercorn" && b.Type != "files" {
 		return bad("the type")
 	}
 	switch {
 	case b.Container != "":
-		if b.Unit != "" || !containerRe.MatchString(b.Container) || (b.Type != "gunicorn" && b.Type != "hypercorn") {
+		if b.Unit != "" || !containerRe.MatchString(b.Container) || (b.Type != "gunicorn" && b.Type != "hypercorn" && b.Type != "files") {
 			return bad("the container")
 		}
+	case b.Type == "files" && b.Unit == "": // nothing is restarted: the server reads its files again by itself
 	case !unitRe.MatchString(b.Unit):
 		return bad("the service name")
 	}
-	if n, err := strconv.Atoi(b.Port); err != nil || n < 1 || n > 65535 {
+	if n, err := strconv.Atoi(b.Port); (err != nil || n < 1 || n > 65535) && !(b.Type == "files" && b.Port == "") {
 		return bad("the port")
+	}
+	if b.Manual && b.Type != "files" {
+		return bad("the type")
 	}
 	if b.Name != "" && !nameRe.MatchString(b.Name) {
 		return bad("the host name")
@@ -185,6 +193,9 @@ func (b binding) check() error {
 func (b binding) service() string {
 	if b.Container != "" {
 		return "container " + b.Container
+	}
+	if b.Unit == "" {
+		return "files with nothing to restart"
 	}
 	return b.Unit
 }
@@ -227,6 +238,9 @@ func (linuxTarget) DefaultProbes(cfg map[string]string) []string {
 	var out []string
 	for _, b := range bs {
 		// by name where there is one: the server may answer with another site's certificate otherwise
+		if b.Port == "" {
+			continue // no port given: there is nothing to watch
+		}
 		h := host
 		if b.Name != "" {
 			h = b.Name
@@ -435,6 +449,9 @@ func (linuxTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugin.
 func (h *sshHost) deployService(ctx context.Context, host string, sv *service, b *plugin.Bundle) ([]string, error) {
 	reachable := make([]bool, len(sv.bs))
 	for i, x := range sv.bs {
+		if x.Port == "" {
+			continue
+		}
 		_, err := servedLeaf(ctx, net.JoinHostPort(host, x.Port), serveName(x, b, host))
 		reachable[i] = err == nil
 	}
@@ -453,6 +470,10 @@ func (h *sshHost) deployService(ctx context.Context, host string, sv *service, b
 	}
 	var notes []string
 	for i, x := range sv.bs {
+		if x.Port == "" {
+			notes = append(notes, x.Where+" (not checked: no port was given)")
+			continue
+		}
 		if !reachable[i] {
 			notes = append(notes, x.Where+" (not checked: port "+x.Port+" could not be reached from here)")
 			continue
@@ -517,9 +538,12 @@ func (h *sshHost) apply(ctx context.Context, x binding) error {
 		}
 		return nil
 	}
+	if x.Unit == "" {
+		return nil // files with nothing to restart (check allows this only for them)
+	}
 	verb := "reload"
 	switch x.Type {
-	case "tomcat", "hypercorn":
+	case "tomcat", "hypercorn", "files":
 		verb = "restart"
 	case "gunicorn":
 		verb = "reload-or-restart" // a graceful reload where its service file defines one (Gunicorn's own does)

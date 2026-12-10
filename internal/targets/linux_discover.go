@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
@@ -176,6 +177,7 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 			found = append(found, b)
 		}
 	}
+	known := map[string]bool{} // containers whose server was recognised
 	for _, p := range pys {
 		b, reason, note := h.pythonBinding(ctx, p.pid, p.unit, p.cmd, p.container)
 		if note != "" {
@@ -184,9 +186,29 @@ func (linuxTarget) Discover(ctx context.Context, cfg map[string]string) (any, er
 		}
 		why[b.ID] = reason
 		found = append(found, b)
+		if b.Container != "" {
+			known[b.Container] = true
+		}
 	}
-	if apache == "" && len(tomcats) == 0 && len(pys) == 0 {
-		res.Notes = append(res.Notes, "No running Apache, Tomcat, Gunicorn or Hypercorn was found.")
+	var fromDocker []binding
+	if bins["docker"] != "" {
+		var notes []string
+		fromDocker, notes = h.dockerFiles(ctx, known, why)
+		found = append(found, fromDocker...)
+		res.Notes = append(res.Notes, notes...)
+	}
+	// services entered by hand are shown again, with what their files hold now
+	var earlier []binding
+	if json.Unmarshal([]byte(cfg["bindings"]), &earlier) == nil {
+		for _, b := range earlier {
+			if b.Manual {
+				found = append(found, b)
+			}
+		}
+	}
+	if apache == "" && len(tomcats) == 0 && len(pys) == 0 && len(fromDocker) == 0 {
+		res.Notes = append(res.Notes, "No running Apache, Tomcat, Gunicorn or Hypercorn was found, nor certificate files in a Docker container's "+
+			"folders. If a server reads its certificate from files anyway, add them under Enter the files yourself.")
 	}
 	for _, b := range found {
 		row := h.describe(ctx, b, why[b.ID])
@@ -216,8 +238,8 @@ func (h *sshHost) sudoRule(rule string, bins map[string]string) string {
 
 // describe finds the real files of a binding, who owns them, and what certificate is there now.
 func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow {
-	r := linuxRow{Group: map[string]string{"apache": "Apache", "tomcat": "Tomcat", "gunicorn": "Gunicorn", "hypercorn": "Hypercorn"}[b.Type],
-		Where: b.Where, Name: b.Name, Why: why, Restart: b.Type != "apache"}
+	r := linuxRow{Group: map[string]string{"apache": "Apache", "tomcat": "Tomcat", "gunicorn": "Gunicorn", "hypercorn": "Hypercorn", "files": "Files"}[b.Type],
+		Where: b.Where, Name: b.Name, Why: why, Restart: b.Type != "apache" && (b.Type != "files" || b.Unit != "" || b.Container != "")}
 	set := func(s string) {
 		if r.Why == "" {
 			r.Why = s
@@ -494,3 +516,134 @@ func addConnector(out []connector, c connector, ssl bool) []connector {
 }
 
 var _ plugin.Discoverer = linuxTarget{}
+
+// ---- certificate files in Docker containers ------------------------------------------------------------
+
+// dockerFiles finds, in running containers whose server was not recognised, the certificate files in the
+// folders mounted into them from this server: a server started from its own code (Hypercorn run by the
+// application, Uvicorn, anything else) reads them from there. Each certificate is paired with the key file
+// beside it; replacing them restarts the container. Only reads.
+func (h *sshHost) dockerFiles(ctx context.Context, known map[string]bool, why map[string]string) ([]binding, []string) {
+	out, err := h.priv(ctx, "", nil, "docker", "ps", "-q", "--no-trunc")
+	if err != nil {
+		return nil, []string{"Docker containers could not be listed: " + err.Error()}
+	}
+	var found []binding
+	var notes []string
+	ids := strings.Fields(string(out))
+	if len(ids) > 30 {
+		ids, notes = ids[:30], append(notes, "Only the first 30 Docker containers were looked at.")
+	}
+	for _, id := range ids {
+		ct, err := h.inspectContainer(ctx, id)
+		if err != nil || known[ct.name] {
+			continue
+		}
+		var dirs []string
+		for _, m := range ct.mounts {
+			if goodPath(m.src) && m.src != "/" && !strings.HasSuffix(m.src, ".sock") {
+				dirs = append(dirs, m.src)
+			}
+		}
+		if len(dirs) == 0 {
+			continue
+		}
+		args := append([]string{"find"}, dirs...)
+		args = append(args, "-maxdepth", "4", "-type", "f", "-size", "-65k", "(", "-name", "*.pem", "-o", "-name", "*.crt",
+			"-o", "-name", "*.cer", "-o", "-name", "*.key", ")", "-print")
+		list, _ := h.priv(ctx, "", nil, args...) // a folder that cannot be read is not a failure
+		bs := h.pairFiles(ctx, ct, strings.Fields(string(list)), why)
+		found = append(found, bs...)
+	}
+	return found, notes
+}
+
+var chainName = regexp.MustCompile(`(?i)^(ca|chain|bundle|root|cacert|rootca|intermediate)([^a-z]|$)|[^a-z](ca|chain|bundle|root)\.(pem|crt|cer)$`)
+
+func keyFile(p string) bool {
+	b := strings.ToLower(path.Base(p))
+	return strings.HasSuffix(b, ".key") || (strings.HasSuffix(b, ".pem") && strings.Contains(b, "key"))
+}
+
+// pairFiles turns the files found in one container into services: each server certificate (not a CA's), with
+// its key: the one named like it, or the only key in its folder, or none where the file holds the key too.
+func (h *sshHost) pairFiles(ctx context.Context, ct *dockerContainer, files []string, why map[string]string) []binding {
+	keys := map[string][]string{}
+	var certs []string
+	for _, f := range files {
+		if !goodPath(f) {
+			continue
+		}
+		if keyFile(f) {
+			keys[path.Dir(f)] = append(keys[path.Dir(f)], f)
+		} else {
+			certs = append(certs, f)
+		}
+	}
+	port := ""
+	switch {
+	case ct.hostNetwork || ct.ports["443"] != "":
+		port = ct.hostPort("443")
+	case len(ct.ports) == 1:
+		for _, hp := range ct.ports {
+			port = hp
+		}
+	}
+	var out []binding
+	for _, c := range certs {
+		if len(out) >= 10 {
+			break
+		}
+		text, err := h.priv(ctx, "", nil, "cat", "--", c)
+		if err != nil {
+			continue
+		}
+		var blk *pem.Block
+		for p, rest := pem.Decode(text); p != nil; p, rest = pem.Decode(rest) {
+			if p.Type == "CERTIFICATE" {
+				blk = p
+				break
+			}
+		}
+		if blk == nil {
+			continue
+		}
+		leaf, err := x509.ParseCertificate(blk.Bytes)
+		// a CA's certificate or a chain file is not what the server presents. A self-signed certificate made
+		// with openssl req -x509 is marked as a CA too, and is often exactly that, so it is kept
+		if err != nil || chainName.MatchString(path.Base(c)) || (leaf.IsCA && !bytes.Equal(leaf.RawSubject, leaf.RawIssuer)) {
+			continue
+		}
+		b := binding{Type: "files", Container: ct.name, Cert: c, Port: port}
+		stem := strings.TrimSuffix(strings.TrimSuffix(path.Base(c), path.Ext(c)), ".crt")
+		near := keys[path.Dir(c)]
+		for _, k := range near {
+			kb := path.Base(k)
+			if kb == stem+".key" || kb == stem+"-key.pem" || kb == stem+".key.pem" || kb == stem+"_key.pem" {
+				b.Key = k
+			}
+		}
+		switch {
+		case b.Key != "":
+		case len(near) == 1:
+			b.Key = near[0]
+		case bytes.Contains(text, []byte("PRIVATE KEY-----")):
+		default:
+			for _, k := range near {
+				if path.Base(k) == "privkey.pem" {
+					b.Key = k
+				}
+			}
+		}
+		b.Where = "Docker container " + ct.name
+		if port != "" {
+			b.Where += ":" + port
+		}
+		b.ID = "files|" + ct.name + "|" + c
+		if b.Key == "" && !bytes.Contains(text, []byte("PRIVATE KEY-----")) {
+			why[b.ID] = "No key file could be matched with it. Enter the files yourself, naming the key."
+		}
+		out = append(out, b)
+	}
+	return out
+}

@@ -2075,7 +2075,11 @@ function bindingsPanel(form, kind, current, opts) {
       };
       cb.addEventListener('change', sync); sync();
       return h('tr', {}, h('td', {}, cb),
-        h('td', {}, r.where, r.restart && v ? h('div', { class: 'meta' }, r.group === 'Gunicorn' ? 'Gunicorn is reloaded (or restarted, if its service file has no reload)' : r.group + ' is restarted: its applications are briefly unavailable') : null),
+        h('td', {}, r.where, v && v.manual ? ' ' : null, v && v.manual ? chip('entered by hand') : null,
+          r.restart && v ? h('div', { class: 'meta' }, r.group === 'Gunicorn' ? 'Gunicorn is reloaded (or restarted, if its service file has no reload)'
+            : r.group === 'Files' ? (v.container ? 'The container is restarted' : 'The service is restarted') + ': its applications are briefly unavailable'
+            : r.group + ' is restarted: its applications are briefly unavailable') : (v && r.group === 'Files' ? h('div', { class: 'meta' }, 'Nothing is restarted') : null),
+          v && v.manual ? h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); chosen.delete(v.id); save(); run(); } }, 'Remove')) : null),
         h('td', { class: 'mono' }, (r.files || []).map(f => h('div', {}, f))),
         h('td', {}, r.subject || (onDevice ? '' : '-'), r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
     });
@@ -2099,9 +2103,43 @@ function bindingsPanel(form, kind, current, opts) {
   };
   btn.addEventListener('click', run);
   saved();
+  // Any server that reads its certificate from files, when it is not recognised: the paths, and what to restart.
+  const manual = () => {
+    const inp = (ph, extra) => h('input', Object.assign({ type: 'text', spellcheck: 'false', autocapitalize: 'none', placeholder: ph }, extra || {}));
+    const cert = inp('/srv/app/tls/fullchain.pem'), key = inp('/srv/app/tls/privkey.pem'), chain = inp('optional');
+    const how = h('select', {}, h('option', { value: 'container' }, 'Restart a Docker container'), h('option', { value: 'unit' }, 'Restart a systemd service'),
+      h('option', { value: 'none' }, 'Restart nothing (the server reads them again by itself)'));
+    const name = inp('container or service name'), port = inp('443', { inputmode: 'numeric', style: 'max-width:110px' });
+    const msg = h('div', { class: 'err small' });
+    how.addEventListener('change', () => { name.disabled = how.value === 'none'; });
+    const add = h('button', { type: 'button', class: 'btn' }, 'Add these files');
+    add.addEventListener('click', () => {
+      msg.textContent = '';
+      const p = s => s.value.trim();
+      const path = /^\/[A-Za-z0-9@._\/+-]+$/;
+      if (!path.test(p(cert))) { msg.textContent = 'Give the full path of the certificate file on the server, starting with /.'; return; }
+      for (const [f, what] of [[key, 'key'], [chain, 'chain']]) if (p(f) && !path.test(p(f))) { msg.textContent = 'The ' + what + ' file needs a full path starting with /.'; return; }
+      if (how.value !== 'none' && !/^[A-Za-z0-9][A-Za-z0-9@._-]*$/.test(p(name))) { msg.textContent = 'Name the ' + (how.value === 'unit' ? 'systemd service' : 'container') + ' to restart.'; return; }
+      if (p(port) && !(+p(port) >= 1 && +p(port) <= 65535)) { msg.textContent = 'The port is a number from 1 to 65535, or empty.'; return; }
+      const b = { id: 'files|manual|' + p(cert), type: 'files', manual: true, cert: p(cert), key: p(key), chain: p(chain), port: p(port),
+        unit: how.value === 'unit' ? p(name) : '', container: how.value === 'container' ? p(name) : '' };
+      b.where = (b.container ? 'Docker container ' + b.container : b.unit ? 'Service ' + b.unit : 'Files') + (b.port ? ':' + b.port : '');
+      chosen.set(b.id, b); save();
+      cert.value = key.value = chain.value = name.value = port.value = '';
+      run(); // shows it with what the files hold now, or why it cannot be used
+    });
+    return h('details', { class: 'howto' }, h('summary', {}, 'Enter the files yourself'),
+      h('p', { class: 'help' }, 'For a server that reads its certificate from files but is not recognised: an application that starts Hypercorn or Uvicorn from its own code, or any other. For a container, give the files as they are on this server, in a folder mounted into the container.'),
+      h('div', { class: 'field' }, h('label', {}, 'Certificate file (the full chain is written to it)'), cert),
+      h('div', { class: 'field' }, h('label', {}, 'Key file (empty: the key goes into the certificate file)'), key),
+      h('div', { class: 'field' }, h('label', {}, 'Chain file (only if the server reads the chain from its own file)'), chain),
+      h('div', { class: 'field' }, h('label', {}, 'Then'), how, name),
+      h('div', { class: 'field' }, h('label', {}, 'Port it serves HTTPS on (optional, to check the new certificate is in use)'), port),
+      msg, add);
+  };
   return { run, node: h('div', { class: 'ztnapanel' }, h('div', { class: 'sect' }, onDevice ? 'Where the device uses certificates' : 'Certificates on this server'),
     h('p', { class: 'meta', style: 'margin:0 0 8px' }, (onDevice ? 'Test connection looks at the device and lists them here (or press the button to look again). Tick the places that should use this certificate. Nothing changes until you deploy.' : 'Test connection looks at the server and lists them here (or press the button to look again). Tick the ones to replace with this certificate. Looking changes nothing.')),
-    btn, note, out) };
+    btn, note, out, onDevice ? null : manual()) };
 }
 
 // The API calls page for one target: what was really sent to the device (newest first), and the

@@ -47,14 +47,22 @@ func TestRealLinuxServer(t *testing.T) {
 		t.Log(f.System, f.Notes)
 		j, _ := json.Marshal(bs)
 		cfg["bindings"] = string(j)
-		if len(bs) != 6 {
-			t.Fatalf("expected Apache, a Tomcat keystore, Tomcat PEM files, Gunicorn, Hypercorn and Hypercorn in Docker, found %d", len(bs))
+		if len(bs) != 7 {
+			t.Fatalf("expected Apache, a Tomcat keystore, Tomcat PEM files, Gunicorn, Hypercorn, Hypercorn in Docker and the files of "+
+				"Hypercorn started by its own code in Docker, found %d", len(bs))
+		}
+		prog := false
+		for _, b := range bs {
+			prog = prog || (b.Type == "files" && b.Container == "hc-prog" && b.Cert == "/srv/hcp/certs/server.crt" && b.Key == "/srv/hcp/certs/server.key" && b.Port == "8104")
+		}
+		if !prog {
+			t.Fatal("the certificate files of hc-prog were not found as they are")
 		}
 		return f.Rows
 	}
 	rows := tick()
 	owner := func() string {
-		o, _ := exec.Command("sudo", "stat", "-c", "%n %U:%G %a", "/etc/ssl/cs/web.pem", "/etc/ssl/cs/web.key", "/etc/tomcat10/cs.p12", "/opt/cs/app.pem", "/opt/cs/app.key", "/etc/ssl/cs/gu.key", "/opt/pyapp/tls/hc.pem", "/opt/pyapp/tls/hc.key", "/srv/hcd/tls/c.pem", "/srv/hcd/tls/k.pem").CombinedOutput()
+		o, _ := exec.Command("sudo", "stat", "-c", "%n %U:%G %a", "/etc/ssl/cs/web.pem", "/etc/ssl/cs/web.key", "/etc/tomcat10/cs.p12", "/opt/cs/app.pem", "/opt/cs/app.key", "/etc/ssl/cs/gu.key", "/opt/pyapp/tls/hc.pem", "/opt/pyapp/tls/hc.key", "/srv/hcd/tls/c.pem", "/srv/hcd/tls/k.pem", "/srv/hcp/certs/server.crt", "/srv/hcp/certs/server.key").CombinedOutput()
 		return string(o)
 	}
 	before := owner()

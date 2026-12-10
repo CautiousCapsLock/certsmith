@@ -88,10 +88,19 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     assert(await page.getByText(/SHA256:/).count() > 0, 'the fingerprint is shown');
     await page.getByRole('button', { name: 'Trust this key' }).click();
     await m.getByText('sudo works').waitFor({ timeout: 30000 });
-    await m.getByText('6 certificates found').waitFor({ timeout: 60000 });
+    await m.getByText('7 certificates found').waitFor({ timeout: 60000 });
     assert(true, 'the certificates are found');
+    assert(await m.getByText('Docker container hc-prog:8104').count() > 0, 'Hypercorn started by its own code in a container is found by its files');
     const boxes = m.locator('table.ztna input[type=checkbox]');
-    for (let i = 0; i < 6; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
+    for (let i = 0; i < 7; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
+    // files that no recognised server names, entered by hand: shown again with what they hold
+    await m.getByText('Enter the files yourself').click();
+    await field(m, 'Certificate file (the full chain is written to it)').fill('/etc/ssl/cs/manual.pem');
+    await field(m, 'Key file (empty: the key goes into the certificate file)').fill('/etc/ssl/cs/manual.key');
+    await field(m, 'Then').selectOption('none');
+    await m.getByRole('button', { name: 'Add these files' }).click();
+    await m.getByText('8 certificates found').waitFor({ timeout: 60000 });
+    assert(await m.getByText('entered by hand').count() === 1 && await m.locator('table.ztna input[type=checkbox]:checked').count() === 8, 'the files entered by hand are listed, and ticked with the rest');
     await m.getByText('Limit what this account may do with sudo').click();
     assert(/cs-web ALL=\(tomcat\) \S*tee -- \/opt\/cs\/app\.pem/.test(await m.locator('details.howto pre').last().innerText()), 'the sudo rules are shown');
     await page.screenshot({ path: '/tmp/ui-target.png', fullPage: true });
@@ -102,7 +111,12 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     for (let i = 0; ; i++) {
       const t = (await api('GET', '/api/state')).db.targets[0];
       if (t.last_error) throw new Error('deploy: ' + t.last_error);
-      if (t.deployed_serial) { console.log('     ' + t.message); assert(!/not checked/.test(t.message), 'the certificate is deployed and served'); break; }
+      if (t.deployed_serial) {
+        console.log('     ' + t.message);
+        assert(/Files \(not checked: no port was given\)/.test(t.message) && !/not checked/.test(t.message.replace('Files (not checked: no port was given)', '')), 'the certificate is deployed and served');
+        assert(/Docker container hc-prog:8104/.test(t.message), 'including to the Hypercorn found by its files');
+        break;
+      }
       if (i > 240) throw new Error('the deployment did not end');
       await page.waitForTimeout(500);
     }

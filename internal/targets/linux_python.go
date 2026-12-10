@@ -104,7 +104,15 @@ type pyArgs struct {
 // parsePyCmd reads a process's arguments, given separated by \037. It answers nothing for a process that is
 // not Gunicorn or Hypercorn.
 func parsePyCmd(cmd string) (pyArgs, bool) {
-	argv := strings.Split(strings.TrimRight(cmd, "\x1f"), "\x1f")
+	return parsePyArgv(strings.Split(strings.TrimRight(cmd, "\x1f"), "\x1f"))
+}
+
+func parsePyArgv(argv []string) (pyArgs, bool) {
+	// A shell running the server ("sh -c 'cd /app && exec hypercorn ...'", as a Dockerfile's CMD in shell
+	// form is run): the command that starts the server is read out of the script
+	if len(argv) >= 3 && shells[path.Base(argv[0])] && argv[1] == "-c" {
+		argv = serverCommand(argv[2])
+	}
 	var a pyArgs
 	start := -1
 	for i, s := range argv {
@@ -253,4 +261,75 @@ func (h *sshHost) pythonBinding(ctx context.Context, pid, unit, cmd, container s
 		why = "Its certificate files are given relative to a folder that cannot be read."
 	}
 	return b, why, ""
+}
+
+var shells = map[string]bool{"sh": true, "bash": true, "dash": true, "ash": true}
+
+// serverCommand is the simple command in a shell script that starts Gunicorn or Hypercorn, split into words
+// as the shell would: quotes, backslashes, "exec" and VAR=value prefixes are handled; anything the script
+// does around it (cd, &&, ;) is left out. It is nil when there is none.
+func serverCommand(script string) []string {
+	var cmds [][]string
+	var cur []string
+	var word strings.Builder
+	inWord := false
+	end := func() {
+		if inWord {
+			cur = append(cur, word.String())
+			word.Reset()
+			inWord = false
+		}
+	}
+	split := func() {
+		end()
+		if len(cur) > 0 {
+			cmds = append(cmds, cur)
+			cur = nil
+		}
+	}
+	for i := 0; i < len(script); i++ {
+		c := script[i]
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(script[i+1:], '\'')
+			if j < 0 {
+				return nil
+			}
+			word.WriteString(script[i+1 : i+1+j])
+			inWord, i = true, i+1+j
+		case c == '"':
+			i++
+			for ; i < len(script) && script[i] != '"'; i++ {
+				if script[i] == '\\' && i+1 < len(script) {
+					i++
+				}
+				word.WriteByte(script[i])
+			}
+			if i >= len(script) {
+				return nil
+			}
+			inWord = true
+		case c == '\\' && i+1 < len(script):
+			i++
+			word.WriteByte(script[i])
+			inWord = true
+		case c == ';' || c == '&' || c == '|' || c == '\n':
+			split()
+		case c == ' ' || c == '\t':
+			end()
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	split()
+	for _, cmd := range cmds {
+		for len(cmd) > 0 && (cmd[0] == "exec" || (strings.Contains(cmd[0], "=") && !strings.HasPrefix(cmd[0], "-"))) {
+			cmd = cmd[1:]
+		}
+		if _, ok := parsePyArgv(cmd); ok {
+			return cmd
+		}
+	}
+	return nil
 }

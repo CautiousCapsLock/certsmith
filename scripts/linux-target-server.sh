@@ -80,7 +80,22 @@ sudo install -d -m 755 /srv/hcd/tls
 new /srv/hcd/tls/c.pem /srv/hcd/tls/k.pem
 sudo docker run -d --name hc-docker -p 8103:8443 -w /app -v /srv/hcd/tls:/app/tls:ro -v /opt/pyapp/app.py:/app/app.py:ro \
   python:3.13-slim sh -c 'pip install -q hypercorn && exec hypercorn --bind 0.0.0.0:8443 --certfile tls/c.pem --keyfile tls/k.pem app:asgi' >/dev/null
-for p in 443 8443 9443 8101 8102 8103; do
+# Hypercorn started by the application's own code in a container, as many Quart apps are: nothing on its
+# command line says Hypercorn, so its certificate is found as files in the folder mounted into it
+sudo install -d -m 755 /srv/hcp/certs
+new /srv/hcp/certs/server.crt /srv/hcp/certs/server.key
+printf '%s\n' 'import asyncio' 'from hypercorn.asyncio import serve' 'from hypercorn.config import Config' \
+  'async def app(scope, receive, send):' \
+  '    if scope["type"] == "http":' \
+  '        await send({"type": "http.response.start", "status": 200, "headers": []})' \
+  '        await send({"type": "http.response.body", "body": b"ok"})' \
+  'c = Config()' 'c.bind = ["0.0.0.0:8443"]' 'c.certfile = "/app/certs/server.crt"' 'c.keyfile = "/app/certs/server.key"' \
+  'asyncio.run(serve(app, c))' | sudo tee /srv/hcp/main.py >/dev/null
+sudo docker run -d --name hc-prog -p 8104:8443 -v /srv/hcp/certs:/app/certs:ro -v /srv/hcp/main.py:/app/main.py:ro \
+  python:3.13-slim sh -c 'pip install -q hypercorn && exec python /app/main.py' >/dev/null
+# certificate files that no recognised server names, entered by hand in the target
+new /etc/ssl/cs/manual.pem /etc/ssl/cs/manual.key
+for p in 443 8443 9443 8101 8102 8103 8104; do
   i=0
   until openssl s_client -connect "localhost:$p" </dev/null >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -lt 180 ] || { sudo journalctl -u tomcat10 -n 60 --no-pager; echo "nothing serves on $p" >&2; exit 1; }
