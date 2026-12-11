@@ -22,6 +22,7 @@ const (
 	PasswordChanged  = "admin.password_changed"
 	SettingsChanged  = "admin.settings_changed"
 	UICertRenewed    = "admin.ui_cert_renewed"
+	TwoFactor        = "admin.two_factor"
 )
 
 // Type describes one alert type for the settings page.
@@ -51,6 +52,7 @@ var Types = []Type{
 	{UserCreated, "Administration", "A user account is created", false},
 	{UserDeleted, "Administration", "A user account is deleted", false},
 	{PasswordChanged, "Administration", "A password is changed or reset", false},
+	{TwoFactor, "Administration", "Two-factor sign-in is turned on, off or reset, or a recovery code is used", false},
 	{SettingsChanged, "Administration", "Settings are changed", false},
 	{UICertRenewed, "Administration", "The web page's self-signed certificate is regenerated or renewed", false},
 }

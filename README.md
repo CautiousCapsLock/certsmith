@@ -167,7 +167,7 @@ Stop the service, then run as the service user:
 certsmith reset-admin -data /var/lib/certsmith
 ```
 
-This sets a new random password for the user and prints it. `-user NAME` selects the user when there is more than one. `-wipe` removes all users, so the setup wizard runs again.
+This sets a new random password for the user, turns off their two-factor sign-in (for a lost phone), and prints the password. `-user NAME` selects the user when there is more than one. `-wipe` removes all users, so the setup wizard runs again.
 
 ## Data and backup
 
@@ -177,11 +177,13 @@ All state is in `/var/lib/certsmith`. Back up the whole directory and store the 
 
 - Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is sealed by `systemd-creds` (to the TPM where the machine has one), not kept with the data; a recovery key is written once to `/root/certsmith-recovery-key.txt`. A copy of the data directory alone opens nothing. It does not protect a compromised host.
 - There are no default credentials. Passwords are stored as bcrypt hashes. Failed sign-ins are rate-limited per address and per user.
+- Two-factor sign-in: each user can add a code from an authenticator app (TOTP, RFC 6238) under Settings, with ten single-use recovery codes. A code is accepted once only, and wrong codes count towards the same sign-in limit as wrong passwords. Settings can require it for every user: a user without it is then asked to set it up at sign-in and can do nothing else first. Another user can remove a user's two-factor sign-in (for a lost phone); so does `certsmith reset-admin`.
+- HTTP basic authentication, for scripts, is refused for a user with two-factor sign-in, and for everyone while it is required.
 - Sessions use a signed, HttpOnly, SameSite=Strict cookie, expire after 12 hours, and end at sign-out and on a password change. State-changing requests require a custom header. Downloading a private key and changing users or passwords require the signed-in user's own password again.
 - The web interface sends a restrictive Content-Security-Policy and renders all data as text. The daemon runs unprivileged under a sandboxed systemd unit.
 - Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted, like every other, and never returned to the browser; the PKCS#12 password is not kept.
 - Device API accounts should be restricted to the CertSmith server's address (for example Trusted Hosts on a FortiGate). Update that restriction before changing the server's address.
-- The only outbound request other than to a certificate authority, DNS provider or managed device is the daily release check: one request to `api.github.com`, carrying nothing that identifies the installation. It can be switched off in Settings. On a network whose DNS cannot give a domain's zone (it answers for the domain itself), DNS questions for that issuance go over DNS-over-HTTPS to `cloudflare-dns.com` (then `dns.google`). The same applies to DNS resolvers set in Settings that cannot give the zone.
+- The only outbound request other than to a certificate authority, DNS provider or managed device is the daily release check: one request to `api.github.com`, carrying nothing that identifies the installation. It can be switched off in Settings. On a network whose DNS cannot give a domain's zone (it answers for the domain itself), DNS questions for that issuance go over DNS-over-HTTPS to `cloudflare-dns.com` (then `dns.google`). When local DNS names a zone below the registered domain (such as an Active Directory zone `lab.example.co.uk`), that zone is checked the same way, and public DNS is used if it does not have it. The same applies to DNS resolvers set in Settings that cannot give the zone.
 - Until the first administrator exists, anyone who can reach the web interface can create it. Complete the setup wizard first and restrict the address with `--allow-from`. All users are administrators; there are no roles.
 - Report a suspected vulnerability through GitHub private vulnerability reporting. See [SECURITY.md](SECURITY.md).
 - Licences of bundled third-party software: [THIRD_PARTY_NOTICES.txt](internal/web/static/THIRD_PARTY_NOTICES.txt).

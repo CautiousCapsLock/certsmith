@@ -2,8 +2,6 @@ package web
 
 import (
 	"encoding/json"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -30,24 +28,21 @@ func TestAnSSHKeyIsAnsweredSealedAndOnlyToASignedInUser(t *testing.T) {
 
 // The Readme button opens a window of its own straight away; the dialog is only for a blocked window.
 func TestTheReadmeOpensInItsOwnWindowAndTheLinuxPanelsAreThere(t *testing.T) {
-	ts, _ := newTestServer(t)
-	resp, err := http.Get(ts.URL + "/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	js := string(b)
-	i := strings.Index(js, "\nfunction openReadme() {")
+	js := uiSource(t, "pages/readme.tsx")
+	i := strings.Index(js, "\nexport function openReadme() {")
 	if i < 0 {
 		t.Fatal("openReadme must not be async: a browser only opens a window during the click")
 	}
-	if body := js[i : i+400]; !strings.Contains(body, "window.open('help.html'") || !strings.Contains(body, "else readmeDialog()") {
+	if body := js[i : i+400]; !strings.Contains(body, `window.open("help.html"`) || !strings.Contains(body, "else readmeDialog()") {
 		t.Errorf("openReadme: %s", body)
 	}
-	for _, want := range []string{"function sshKeyPanel(", "function confirmHostKey(", "function bindingsPanel(", "'/api/ssh-key'"} {
-		if !strings.Contains(js, want) {
+	panels := uiSource(t, "dialogs/target-panels.tsx")
+	for _, want := range []string{"export function SshKeyPanel(", "export function BindingsPanel(", `"/api/ssh-key"`} {
+		if !strings.Contains(panels, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+	if !strings.Contains(uiSource(t, "dialogs/trust.tsx"), "export function confirmHostKey(") {
+		t.Error("missing confirmHostKey")
 	}
 }

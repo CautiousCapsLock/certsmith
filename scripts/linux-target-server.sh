@@ -28,7 +28,7 @@ sudo chown root:tomcat /etc/tomcat10/cs.p12
 sudo chmod 640 /etc/tomcat10/cs.p12
 
 sudo tee /etc/apache2/sites-available/cs.conf >/dev/null <<'END'
-<VirtualHost *:443>
+<VirtualHost *:8444>
   ServerName fw.lab.example
   SSLEngine on
   SSLCertificateFile /etc/ssl/cs/web.pem
@@ -37,7 +37,10 @@ sudo tee /etc/apache2/sites-available/cs.conf >/dev/null <<'END'
 END
 sudo a2enmod -q ssl
 sudo a2ensite -q cs
-sudo systemctl restart apache2
+# some runner images already have something on 443, so Apache serves on 8444 (ports.conf opens 443 for ssl)
+sudo sed -i 's/^\(\s*\)Listen 443$/\1Listen 8444/' /etc/apache2/ports.conf
+sudo apache2ctl configtest
+sudo systemctl restart apache2 || { sudo systemctl status apache2 --no-pager -l; sudo journalctl -u apache2 --no-pager -n 30; exit 1; }
 
 sudo sed -i 's#</Service>#<Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateKeystoreFile="/etc/tomcat10/cs.p12" certificateKeystorePassword="ks-pass" certificateKeyAlias="shop" certificateKeystoreType="PKCS12"/></SSLHostConfig></Connector><Connector port="9443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateFile="/opt/cs/app.pem" certificateKeyFile="/opt/cs/app.key"/></SSLHostConfig></Connector></Service>#' /etc/tomcat10/server.xml
 sudo systemctl restart tomcat10
@@ -95,7 +98,7 @@ sudo docker run -d --name hc-prog -p 8104:8443 -v /srv/hcp/certs:/app/certs:ro -
   python:3.13-slim sh -c 'pip install -q hypercorn && exec python /app/main.py' >/dev/null
 # certificate files that no recognised server names, entered by hand in the target
 new /etc/ssl/cs/manual.pem /etc/ssl/cs/manual.key
-for p in 443 8443 9443 8101 8102 8103 8104; do
+for p in 8444 8443 9443 8101 8102 8103 8104; do
   i=0
   until openssl s_client -connect "localhost:$p" </dev/null >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -lt 180 ] || { sudo journalctl -u tomcat10 -n 60 --no-pager; echo "nothing serves on $p" >&2; exit 1; }

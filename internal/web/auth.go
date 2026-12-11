@@ -295,6 +295,15 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			return
 		}
 		if u, ok := s.cookieUser(r); ok {
+			// a user who must still set up two-factor sign-in can do only that
+			if s.needsEnrolment(u) {
+				switch r.URL.Path {
+				case "/api/2fa/setup", "/api/2fa/enable":
+				default:
+					failData(w, http.StatusForbidden, "set up two-factor sign-in first", map[string]any{"enrol": true})
+					return
+				}
+			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u.Name)))
 			return
 		}
@@ -326,6 +335,10 @@ func (s *Server) basicUser(r *http.Request) (model.User, bool) {
 	}
 	good := bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) == nil
 	if found && good && subtle.ConstantTimeCompare([]byte(u.Name), []byte(name)) == 1 {
+		// a password alone is not enough for a user with two-factor sign-in, or when everyone must use it
+		if hasTwoFactor(u) || s.St.Snapshot().Settings.RequireTwoFactor {
+			return model.User{}, false
+		}
 		return u, true
 	}
 	s.lim.fail(keys...)
@@ -344,6 +357,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	switch u, ok := s.cookieUser(r); {
 	case !s.hasUsers():
 		out["state"] = "setup"
+	case ok && s.needsEnrolment(u):
+		out["state"], out["user"] = "enrol", u.Name
 	case ok:
 		out["state"], out["user"] = "ok", u.Name
 	}
@@ -395,7 +410,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	var in struct{ Username, Password string }
+	var in struct{ Username, Password, Code string }
 	if !decode(w, r, &in) {
 		return
 	}
@@ -422,8 +437,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "incorrect username or password") // never reveal which one
 		return
 	}
+	detail := ""
+	if hasTwoFactor(u) {
+		// the password was right; now the second factor. A missing code is a question, not a failure.
+		if strings.TrimSpace(in.Code) == "" {
+			failData(w, http.StatusUnauthorized, "enter the code from your authenticator app", map[string]any{"two_factor": true})
+			return
+		}
+		how, good := s.checkSecondFactor(u.Name, in.Code)
+		if !good {
+			s.lim.fail(keys...)
+			time.Sleep(400 * time.Millisecond)
+			s.auditAs(r, "", "signin.failed", strconv.Quote(name), "wrong two-factor code")
+			failData(w, http.StatusUnauthorized, "that code is not right", map[string]any{"two_factor": true})
+			return
+		}
+		detail = "with " + how
+	}
 	s.lim.reset(keys...)
-	s.auditAs(r, u.Name, "signin", u.Name, "")
+	s.auditAs(r, u.Name, "signin", u.Name, detail)
 	s.recordLogin(r, u.Name)
 	s.issue(w, r, u)
 	writeJSON(w, map[string]bool{"ok": true})
@@ -619,7 +651,14 @@ func (s *Server) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, err.Error())
 		return
 	}
-	s.auditAs(r, me.Name, "user.password_reset", name, "their sessions were signed out")
+	// whoever was locked out also gets past a lost phone: they set two-factor sign-in up again
+	had := false
+	_ = s.updateUser(name, func(u *model.User) { had = hasTwoFactor(*u); clearTwoFactor(u) })
+	detail := "their sessions were signed out"
+	if had {
+		detail += "; their two-factor sign-in was removed"
+	}
+	s.auditAs(r, me.Name, "user.password_reset", name, detail)
 	s.notifyAdmin(notify.PasswordChanged, "[CertSmith] password reset", me.Name+" reset the password of "+name+".")
 	writeJSON(w, map[string]bool{"ok": true})
 }
@@ -651,7 +690,7 @@ func publicUsers(db *model.DB) []map[string]any {
 				}
 			}
 		}
-		m := map[string]any{"name": u.Name, "created": u.Created}
+		m := map[string]any{"name": u.Name, "created": u.Created, "two_factor": hasTwoFactor(u)}
 		if !last.IsZero() {
 			m["last_login"], m["last_login_from"] = last, from
 		}
@@ -726,6 +765,8 @@ func ResetPassword(dataDir, user string) (name, password string, err error) {
 		for i := range db.Users {
 			if db.Users[i].Name == name {
 				db.Users[i].Hash = string(hash)
+				// the usual reason to be here is a lost phone as much as a lost password
+				clearTwoFactor(&db.Users[i])
 				return nil
 			}
 		}

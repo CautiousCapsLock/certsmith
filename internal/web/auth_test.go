@@ -203,7 +203,7 @@ func TestCSRFHeaderRequired(t *testing.T) {
 
 func TestStaticAssetsPublic(t *testing.T) {
 	srv, _ := newTestServer(t)
-	for _, p := range []string{"/", "/app.js", "/style.css", "/favicon.svg"} {
+	for _, p := range []string{"/", "/assets/app.js", "/assets/app.css", "/theme.js", "/favicon.svg"} {
 		if code, _, _ := call(t, newClient(), "GET", srv.URL+p, nil, false, nil); code != 200 {
 			t.Errorf("%s = %d, the login page must be able to load", p, code)
 		}

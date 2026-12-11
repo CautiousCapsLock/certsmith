@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CertSmith Readme</title>
 <link rel="icon" href="favicon.svg">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="assets/app.css">
 <script src="theme.js"></script>
 </head>
 <body>
@@ -284,15 +284,17 @@
 <p>Both lists have a filter box that narrows the rows as text is entered, for example by user, action, subject or message.</p>
 <p>The audit log never contains passwords, tokens or keys. Behind a reverse proxy, list the proxy under <strong>Settings, Users, Reverse proxy</strong>: the address shown is then the real client's, with the proxy in brackets. Without that setting, an address the proxy reported is shown only as a hint, because anyone who can reach the server directly could forge it.</p>
 
-<h2 id="users">Users and passwords</h2>
+<h2 id="users">Users, passwords and two-factor sign-in</h2>
 <ul>
   <li>All users listed under <strong>Settings &rarr; Users</strong> can sign in and have full administrative access. There are no roles.</li>
   <li><strong>Add user</strong> asks for a username and the new user's password twice. <strong>Reset password</strong> asks for the new password twice. Both, and <strong>Delete</strong>, also ask for <em>your own</em> password to confirm, so that a signed-in browser alone cannot create, change or remove accounts.</li>
   <li>Change the signed-in user's password in the <em>Your password</em> section of the same card. Doing so ends the user's other sessions. <strong>Sign out</strong> ends all of that user's sessions, in every browser, not only the one you are using.</li>
   <li>After 8 failed sign-ins within 10 minutes from one address, or for one user, further sign-ins are refused until the failures age out (at most 10 minutes). It is a temporary lock held in memory: it is not a permanent ban and a restart clears it. Without a trusted proxy configured, every connection through a reverse proxy counts as the proxy's address, so failures from anyone lock sign-in for everyone for that time. Every sign-in, successful, failed or refused (once per lockout), is recorded in the <a href="#events">audit log</a>.</li>
-  <li>Scripts can call the API with HTTP Basic authentication using any user.</li>
+  <li><strong>Set up two-factor sign-in</strong>, in the <em>Your two-factor sign-in</em> section, adds a code from an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password, Bitwarden and others) to your password. Scan the QR code, enter the code the app shows, and keep the ten recovery codes it gives you somewhere safe, apart from your phone: each signs you in once without it. <strong>New recovery codes</strong> replaces them; <strong>Turn off</strong> removes two-factor sign-in.</li>
+  <li><strong>Require two-factor sign-in for every user</strong> can be ticked once your own is on. A user without it is then asked to set it up when they sign in, before they can do anything else. A user who has lost their phone and recovery codes can have it removed by another user with <strong>Reset two-factor</strong>, or with <strong>Reset password</strong>, which removes it too.</li>
+  <li>Scripts can call the API with HTTP Basic authentication using any user who does not have two-factor sign-in. While two-factor sign-in is required for every user, HTTP Basic authentication is refused.</li>
 </ul>
-<div class="note"><strong>Lost the only administrator password.</strong> On the server, stop the service and run <code>certsmith reset-admin -data /var/lib/certsmith</code> as the service user. The command sets a new random password and prints it. With <code>-wipe</code>, all users are removed and the first-run setup appears again.</div>
+<div class="note"><strong>Lost the only administrator password.</strong> On the server, stop the service and run <code>certsmith reset-admin -data /var/lib/certsmith</code> as the service user. The command sets a new random password, turns off that user's two-factor sign-in, and prints the password. With <code>-wipe</code>, all users are removed and the first-run setup appears again.</div>
 
 <h2 id="backup">Backing up</h2>
 <p>Everything CertSmith knows is in its data directory, normally <code>/var/lib/certsmith</code>. Back up the whole directory and store the backup securely, because it contains private keys.</p>
