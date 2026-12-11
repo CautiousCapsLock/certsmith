@@ -103,7 +103,7 @@ func resetAdmin(args []string) {
 		fmt.Fprintln(os.Stderr, "reset-admin:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("new password for %s: %s\n(sign in and change it under Settings)\n", name, pw)
+	fmt.Printf("new password for %s: %s\n(two-factor sign-in was also turned off for this user; sign in and change the password under Settings)\n", name, pw)
 }
 
 func applyUpdate(args []string) {

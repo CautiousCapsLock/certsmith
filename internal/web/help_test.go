@@ -3,6 +3,8 @@ package web
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -47,6 +49,16 @@ func TestTheReadmePageAndAllItsImagesAreServed(t *testing.T) {
 	}
 }
 
+// uiSource reads a file of the web UI's source (web/src), for checks that its parts are in place.
+func uiSource(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "web", "src", filepath.FromSlash(name)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestTheHeaderHasTheReadmeButtonAndTheCertificatesPageAnExplainedCheckEndpointsButton(t *testing.T) {
 	ts, _ := newTestServer(t)
 	get := func(path string) string {
@@ -58,103 +70,94 @@ func TestTheHeaderHasTheReadmeButtonAndTheCertificatesPageAnExplainedCheckEndpoi
 		b, _ := io.ReadAll(resp.Body)
 		return string(b)
 	}
-	page := get("/")
-	if !strings.Contains(page, `id="readme-btn"`) {
-		t.Error("no Readme button in the header")
+	// the built bundle is what is served, and it carries the header buttons
+	bundle := get("/assets/app.js")
+	if !strings.Contains(bundle, "readme-btn") || !strings.Contains(bundle, "logout-btn") {
+		t.Error("no Readme or Sign out button in the served bundle")
 	}
-	if strings.Contains(page, `id="probe-btn"`) {
-		t.Error("Check endpoints belongs on the Certificates page, not in the header")
+	app, overview := uiSource(t, "App.tsx"), uiSource(t, "pages/overview.tsx")
+	if !strings.Contains(app, `id="readme-btn"`) || strings.Contains(app, `id="probe-btn"`) {
+		t.Error("the Readme button belongs in the header; Check endpoints belongs on the Certificates page")
 	}
-	m := regexp.MustCompile(`id: 'probe-btn',[^}]*?title: '([^']+)'`).FindStringSubmatch(get("/app.js"))
+	m := regexp.MustCompile(`<Tip text="([^"]+)">\s*<Button id="probe-btn"`).FindStringSubmatch(overview)
 	// short enough to read at a glance, and it says what is checked and that nothing changes
 	if m == nil || len(m[1]) < 40 || len(m[1]) > 160 || !strings.Contains(m[1], "Changes nothing") || !strings.Contains(m[1], "certificate") {
 		t.Errorf("the Check endpoints tooltip must explain what it does, briefly: %v", m)
 	}
 	// Tab goes username, password, repeat, OK: the Show button must not be a tab stop
-	if !regexp.MustCompile(`class: 'reveal'[^}]*tabindex: '-1'`).MatchString(get("/app.js")) {
+	if !regexp.MustCompile(`function PasswordInput[\s\S]{0,999}tabIndex=\{-1\}`).MatchString(uiSource(t, "components/common.tsx")) {
 		t.Error("the Show button on password fields must be skipped by the Tab key")
 	}
-	// Import is offered next to Let's Encrypt and EAB in the Add provider dialog, and opens the import dialog
-	if !regexp.MustCompile(`value: 'import' \}, 'Import an existing certificate`).MatchString(get("/app.js")) {
+	// Import is offered next to Let's Encrypt and EAB in the Add provider dialog
+	if !strings.Contains(uiSource(t, "dialogs/provider.tsx"), `<NativeSelectOption value="import">Import an existing certificate`) {
 		t.Error("the Add provider dialog must offer Import an existing certificate beside Let's Encrypt and EAB")
 	}
 	// importing lives on the providers page only: no import button on the Certificates page
-	if regexp.MustCompile(`onclick: \(\) => importForm\(null\)`).MatchString(get("/app.js")) || strings.Contains(get("/app.js"), "'Import certificate' }, 'Import certificate'") {
+	if strings.Contains(overview, "importForm(null") {
 		t.Error("the Certificates page must not have its own Import certificate button")
 	}
 	// the row buttons of the providers tables sit against the right-hand edge
-	if !regexp.MustCompile(`table\.list td\.act \{[^}]*text-align: right`).MatchString(get("/style.css")) ||
-		!regexp.MustCompile(`h\('td', \{ class: 'act' \}, h\('button', \{ class: 'btn small ghost', onclick: \(\) => providerForm\(p\)`).MatchString(get("/app.js")) {
+	providers := uiSource(t, "pages/providers.tsx")
+	if strings.Count(providers, `className="act text-right`) < 2 {
 		t.Error("the Edit buttons of the providers tables must be right-aligned in an 'act' cell")
 	}
+	if !strings.Contains(providers, `title="Imported certificates"`) {
+		t.Error("the providers page must list imported certificates in their own section")
+	}
 	// the theme: chosen on the Settings page, applied before the page draws, and the CSS honours it
+	css := uiSource(t, "index.css")
 	if !strings.Contains(get("/"), `src="theme.js"`) || !strings.Contains(get("/theme.js"), "certsmith.theme") ||
-		!strings.Contains(get("/style.css"), `:root[data-theme="light"]`) || !strings.Contains(get("/style.css"), `:root[data-theme="dark"]`) {
+		!strings.Contains(css, "@custom-variant dark") || !strings.Contains(css, ".dark {") {
 		t.Error("the colour theme must be applied from theme.js and honoured by the stylesheet")
 	}
-	for _, choice := range []string{"radio('light', 'Light')", "radio('dark', 'Dark')", "radio('system', 'Follow system')"} {
-		if !strings.Contains(get("/app.js"), choice) {
+	settings := uiSource(t, "pages/settings.tsx")
+	for _, choice := range []string{`["light", "Light"]`, `["dark", "Dark"]`, `["system", "Follow system"]`} {
+		if !strings.Contains(settings, choice) {
 			t.Errorf("Settings must offer the theme choice %s", choice)
 		}
 	}
 	// the private key can be downloaded for a manual import, behind the user's own password
-	for _, want := range []string{"function exportForm(", "'/export'", "Your password, to confirm", "Certificate and key downloaded"} {
-		if !strings.Contains(get("/app.js"), want) {
+	cert := uiSource(t, "dialogs/cert.tsx")
+	for _, want := range []string{"export function exportForm(", `"/export"`, "Your password, to confirm"} {
+		if !strings.Contains(cert, want) {
 			t.Errorf("the certificate download dialog is incomplete: missing %q", want)
 		}
 	}
 	// a FortiGate's ZTNA servers are discovered, chosen, and SSL VPN is switched off where it is gone
-	for _, want := range []string{"function ztnaPanel(", "Look for ZTNA servers", "'/api/discover-target'", "SSL VPN was removed in FortiOS 7.6", "pf.afterTest()", "class: 'testblock'"} {
-		if !strings.Contains(get("/app.js"), want) {
+	target, panels := uiSource(t, "dialogs/target.tsx"), uiSource(t, "dialogs/target-panels.tsx")
+	for _, want := range []string{"export function ZtnaPanel(", "Look for ZTNA servers", `"/api/discover-target"`} {
+		if !strings.Contains(panels, want) {
 			t.Errorf("the ZTNA panel is incomplete: missing %q", want)
 		}
 	}
-	// the test button sits inline with the token, and the sections of a target are separated by rules
-	for _, want := range []string{"class: 'tokenrow'", "'sectionrule'"} {
-		if !strings.Contains(get("/app.js"), want) {
+	// the test button sits inline with the token, or in a block closed by a rule; ZTNA goes under the ticks
+	for _, want := range []string{"SSL VPN was removed in FortiOS 7.6", `className="tokenrow"`, `className="testblock mb-4 border-b pb-4"`,
+		`["ipsec_phase1", "uses", "fos_version", "ztna"].find(`, "slots.after![anchor] = <ZtnaPanel"} {
+		if !strings.Contains(target, want) {
 			t.Errorf("the target dialog layout is incomplete: missing %q", want)
 		}
 	}
-	// the test block is closed by a rule, between the credentials and the choices
-	if !regexp.MustCompile(`\.testblock \{[^}]*border-bottom`).MatchString(get("/style.css")) {
-		t.Error("the Test connection block must end with a rule")
-	}
-	// the ZTNA panel leaves room below it, so its button does not touch the next field
-	if css := get("/style.css"); !regexp.MustCompile(`\.ztnapanel \{[^}]*margin:`).MatchString(css) ||
-		regexp.MustCompile(`\.ztnapanel \{[^}]*border-bottom`).MatchString(css) {
-		t.Error("the ZTNA panel needs space beneath it and no rule of its own: Verify addresses draws the one rule")
-	}
-	// the ZTNA panel sits under the function tick boxes, above Verify addresses
-	if !strings.Contains(get("/app.js"), "(form.by.ipsec_phase1 || form.by.uses || form.by.fos_version || form.by.ztna).wrap") {
-		t.Error("the ZTNA panel must be placed between the tick boxes and Verify addresses")
-	}
 	// a certificate that only needs putting on a device is "Action needed", not an error
-	for _, want := range []string{"function targetState(", "'Action needed'", "needs a deployment or a manual import"} {
-		if !strings.Contains(get("/app.js"), want) {
-			t.Errorf("a target that needs a deployment must be reported as action needed: missing %q", want)
-		}
-	}
-	// the columns of a target row line up whatever number of buttons a row has: the last track is fixed
-	if !regexp.MustCompile(`\.trow \{[^}]*minmax\(0, 2fr\) \d+px;`).MatchString(get("/style.css")) {
-		t.Error("the buttons column of a target row must have a fixed width so rows align")
+	domain, bits := uiSource(t, "lib/domain.ts"), uiSource(t, "components/target-bits.tsx")
+	if !strings.Contains(domain, "export function targetState(") || !strings.Contains(overview, "Action needed") ||
+		!strings.Contains(overview, "needs a deployment or a manual import") {
+		t.Error("a target that needs a deployment must be reported as action needed")
 	}
 	// a device installed by hand that serves an older certificate is not "serving a different cert" in red
-	if !strings.Contains(get("/app.js"), "'not the current certificate'") {
+	if !strings.Contains(bits, "not the current certificate") {
 		t.Error("a manually installed device with an older certificate must say so in words, not as a fault")
 	}
 	// a device that is installed by hand says so, and has no Deploy button
-	for _, want := range []string{"const isManual =", "import needed", "isManual(t.kind)"} {
-		if !strings.Contains(get("/app.js"), want) {
-			t.Errorf("the page must handle manually installed targets: missing %q", want)
-		}
+	if !strings.Contains(domain, "export const isManual =") || !strings.Contains(bits, "import needed") {
+		t.Error("the page must handle manually installed targets")
 	}
 	// an unreachable endpoint is explained in words, with the exact error kept underneath
-	for _, want := range []string{"function describeProbeError(", "No answer: the connection timed out", "the device refused the connection", "function deploymentNotes("} {
-		if !strings.Contains(strings.ToLower(get("/app.js")), strings.ToLower(want)) {
+	for _, want := range []string{"export function describeProbeError(", "No answer: the connection timed out", "refused the connection"} {
+		if !strings.Contains(domain, want) {
 			t.Errorf("the page must explain a failed endpoint check in words: missing %q", want)
 		}
 	}
-	if !regexp.MustCompile(`section\('Imported certificates'`).MatchString(get("/app.js")) {
-		t.Error("the providers page must list imported certificates in their own section")
+	if !strings.Contains(bits, "export function DeploymentNotes(") {
+		t.Error("deployment notes are missing")
 	}
 }

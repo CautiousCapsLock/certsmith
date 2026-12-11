@@ -50,6 +50,10 @@ type Settings struct {
 	// TrustedProxies are the addresses or networks of reverse proxies in front of CertSmith. Only a
 	// connection from one of them is believed when it says which client it forwards (X-Forwarded-For).
 	TrustedProxies []string `json:"trusted_proxies,omitempty"`
+
+	// RequireTwoFactor makes every user set up two-factor sign-in before using CertSmith, and turns off
+	// HTTP basic authentication. It is changed only through its own password-confirmed request.
+	RequireTwoFactor bool `json:"require_two_factor"`
 }
 
 func DefaultSettings() Settings {
@@ -301,6 +305,15 @@ type User struct {
 	// SessionsFrom is when the user last signed out: a session cookie issued before it is no longer
 	// accepted, so signing out ends a stolen cookie as well as the browser's own.
 	SessionsFrom time.Time `json:"sessions_from,omitzero"`
+
+	// Two-factor sign-in with an authenticator app (RFC 6238). TOTPSecret is the base32 key, sealed with
+	// the master key; TOTPPending is one being set up and not yet confirmed with a code. TOTPLastStep is
+	// the time step of the last code accepted, so a code cannot be used twice. RecoveryCodes are SHA-256
+	// hashes of the unused one-time recovery codes.
+	TOTPSecret    string   `json:"totp_secret,omitempty"`
+	TOTPPending   string   `json:"totp_pending,omitempty"`
+	TOTPLastStep  int64    `json:"totp_last_step,omitempty"`
+	RecoveryCodes []string `json:"recovery_codes,omitempty"`
 }
 
 // PendingDNS is a TXT record CertSmith created for a DNS test and has not yet confirmed removed.

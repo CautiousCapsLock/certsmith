@@ -1,0 +1,278 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* theme.js puts "dark" on <html> when the dark theme is chosen, or when the system is dark and nothing
+   was chosen. Everything dark hangs off that one class. */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  /* CertSmith's status colours: a strong colour for text and a soft one for backgrounds */
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-bg);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-bg);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-bg);
+  --color-idle: var(--idle-bg);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* The CertSmith colours, unchanged from earlier versions, given the names shadcn components use. */
+:root {
+  color-scheme: light;
+  --background: #f6f7f9;
+  --foreground: #1b2330;
+  --card: #ffffff;
+  --card-foreground: #1b2330;
+  --popover: #ffffff;
+  --popover-foreground: #1b2330;
+  --primary: #1f6feb;
+  --primary-foreground: #ffffff;
+  --secondary: #eef0f4;
+  --secondary-foreground: #1b2330;
+  --muted: #eef0f4;
+  --muted-foreground: #667085;
+  --accent: #eef0f4;
+  --accent-foreground: #1b2330;
+  --destructive: #d03b3b;
+  --border: #e3e6eb;
+  --input: #d5d9e0;
+  --ring: #1f6feb;
+  --radius: 0.625rem;
+  --ok: #1f9d6a;
+  --warn: #c27c0e;
+  --bad: #d03b3b;
+  --ok-bg: #e5f6ee;
+  --warn-bg: #fdf1dc;
+  --bad-bg: #fbe7e7;
+  --idle-bg: #eef0f4;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0f1218;
+  --foreground: #e6e9ef;
+  --card: #171c25;
+  --card-foreground: #e6e9ef;
+  --popover: #171c25;
+  --popover-foreground: #e6e9ef;
+  --primary: #5b9bff;
+  --primary-foreground: #0f1218;
+  --secondary: #222936;
+  --secondary-foreground: #e6e9ef;
+  --muted: #222936;
+  --muted-foreground: #8b95a7;
+  --accent: #222936;
+  --accent-foreground: #e6e9ef;
+  --destructive: #ff7676;
+  --border: #272e3a;
+  --input: #323b4a;
+  --ring: #5b9bff;
+  --ok: #3ecf8e;
+  --warn: #f0b04a;
+  --bad: #ff7676;
+  --ok-bg: #12301f;
+  --warn-bg: #33270f;
+  --bad-bg: #371a1a;
+  --idle-bg: #222936;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  /* Room for the scroll bar on every page, so a short page and a long one are the same width. */
+  html {
+    @apply font-sans;
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  a {
+    @apply text-primary underline-offset-4 hover:underline;
+  }
+  code {
+    @apply rounded bg-muted px-1 py-0.5 font-mono text-[0.9em];
+  }
+}
+
+@layer utilities {
+  /* a host name breaks between its labels (see Breakable), never inside one */
+  .break-host {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* The Readme (help.html, and the same text in a dialog when a window cannot be opened). It is plain
+   HTML written by hand, so it is styled here rather than with utility classes. */
+@layer components {
+  .doc {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 28px 24px 80px;
+    line-height: 1.6;
+  }
+  .doc.inpage {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+  }
+  .doc h1 {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin: 0 0 4px;
+  }
+  .doc h2 {
+    font-size: 20px;
+    font-weight: 650;
+    margin: 38px 0 8px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+  }
+  .doc.inpage h2:first-of-type {
+    margin-top: 16px;
+  }
+  .doc h3 {
+    font-size: 15.5px;
+    font-weight: 650;
+    margin: 22px 0 4px;
+  }
+  .doc p,
+  .doc li {
+    font-size: 14.5px;
+  }
+  .doc p {
+    margin: 8px 0;
+  }
+  .doc ol,
+  .doc ul {
+    padding-left: 22px;
+    margin: 8px 0;
+  }
+  .doc ol {
+    list-style: decimal;
+  }
+  .doc ul {
+    list-style: disc;
+  }
+  .doc li {
+    margin: 4px 0;
+  }
+  .doc .sub {
+    margin: 0 0 6px;
+    color: var(--muted-foreground);
+  }
+  .doc pre {
+    background: var(--muted);
+    padding: 10px 12px;
+    border-radius: 8px;
+    overflow: auto;
+    font: 12.5px/1.5 var(--font-mono);
+  }
+  .doc figure {
+    margin: 14px 0 22px;
+  }
+  .doc figure img {
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: block;
+  }
+  .doc figcaption {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+    margin-top: 6px;
+  }
+  .doc .toc {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 14px 0 6px;
+    padding: 12px 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 13.5px;
+  }
+  .doc .note {
+    border-left: 3px solid var(--primary);
+    background: var(--card);
+    border-radius: 0 8px 8px 0;
+    padding: 8px 12px;
+    margin: 12px 0;
+    font-size: 14px;
+  }
+  .doc .note.warn {
+    border-left-color: var(--warn);
+  }
+  .doc .flow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0;
+  }
+  .doc .flow span.box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-weight: 600;
+    font-size: 13.5px;
+  }
+  .doc .flow span.arrow {
+    color: var(--muted-foreground);
+  }
+  .doc table.ref {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0 18px;
+    font-size: 13.5px;
+  }
+  .doc table.ref th,
+  .doc table.ref td {
+    text-align: left;
+    padding: 7px 10px;
+    border-top: 1px solid var(--border);
+    vertical-align: top;
+  }
+  .doc table.ref th {
+    color: var(--muted-foreground);
+    font-weight: 600;
+    font-size: 12.5px;
+  }
+}

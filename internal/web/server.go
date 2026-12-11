@@ -88,6 +88,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users", s.createUser)
 	mux.HandleFunc("DELETE /api/users/{name}", s.deleteUser)
 	mux.HandleFunc("POST /api/users/{name}/password", s.resetUserPassword)
+	mux.HandleFunc("POST /api/users/{name}/2fa/reset", s.resetUserTwoFactor)
+	mux.HandleFunc("POST /api/2fa/setup", s.twoFactorSetup)
+	mux.HandleFunc("POST /api/2fa/enable", s.twoFactorEnable)
+	mux.HandleFunc("POST /api/2fa/disable", s.twoFactorDisable)
+	mux.HandleFunc("POST /api/2fa/recovery", s.twoFactorRecovery)
+	mux.HandleFunc("POST /api/2fa/require", s.requireTwoFactor)
 
 	mux.HandleFunc("POST /api/dns", s.audited("provider.create", "provider", s.saveDNS))
 	mux.HandleFunc("PUT /api/dns/{id}", s.audited("provider.update", "provider", s.saveDNS))
@@ -140,6 +146,17 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// failData is fail with extra fields beside the error, for the web UI to act on.
+func failData(w http.ResponseWriter, code int, msg string, extra map[string]any) {
+	out := map[string]any{"error": msg}
+	for k, v := range extra {
+		out[k] = v
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -681,6 +698,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			in.SMTP.Password = s.Box.Seal(in.SMTP.Password)
 		}
+		in.RequireTwoFactor = db.Settings.RequireTwoFactor // changed only through /api/2fa/require
 		changed = changedFields(db.Settings, in)
 		db.Settings = in
 		return nil

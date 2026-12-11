@@ -167,7 +167,7 @@ Stop the service, then run as the service user:
 certsmith reset-admin -data /var/lib/certsmith
 ```
 
-This sets a new random password for the user and prints it. `-user NAME` selects the user when there is more than one. `-wipe` removes all users, so the setup wizard runs again.
+This sets a new random password for the user, turns off their two-factor sign-in (for a lost phone), and prints the password. `-user NAME` selects the user when there is more than one. `-wipe` removes all users, so the setup wizard runs again.
 
 ## Data and backup
 
@@ -177,6 +177,8 @@ All state is in `/var/lib/certsmith`. Back up the whole directory and store the 
 
 - Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is sealed by `systemd-creds` (to the TPM where the machine has one), not kept with the data; a recovery key is written once to `/root/certsmith-recovery-key.txt`. A copy of the data directory alone opens nothing. It does not protect a compromised host.
 - There are no default credentials. Passwords are stored as bcrypt hashes. Failed sign-ins are rate-limited per address and per user.
+- Two-factor sign-in: each user can add a code from an authenticator app (TOTP, RFC 6238) under Settings, with ten single-use recovery codes. A code is accepted once only, and wrong codes count towards the same sign-in limit as wrong passwords. Settings can require it for every user: a user without it is then asked to set it up at sign-in and can do nothing else first. Another user can remove a user's two-factor sign-in (for a lost phone); so does `certsmith reset-admin`.
+- HTTP basic authentication, for scripts, is refused for a user with two-factor sign-in, and for everyone while it is required.
 - Sessions use a signed, HttpOnly, SameSite=Strict cookie, expire after 12 hours, and end at sign-out and on a password change. State-changing requests require a custom header. Downloading a private key and changing users or passwords require the signed-in user's own password again.
 - The web interface sends a restrictive Content-Security-Policy and renders all data as text. The daemon runs unprivileged under a sandboxed systemd unit.
 - Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted, like every other, and never returned to the browser; the PKCS#12 password is not kept.

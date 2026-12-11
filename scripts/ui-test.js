@@ -16,12 +16,16 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
   const page = await (await browser.newContext({ viewport: { width: 1300, height: 1000 } })).newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  page.on('dialog', d => (d.type() === 'prompt' ? d.accept('Shared two') : d.accept()));
+  // a browser alert, confirm or prompt would be a leftover of the old page: every question is a dialog in the page now
+  page.on('dialog', d => { errors.push('browser dialog: ' + d.message()); d.dismiss(); });
   const api = (method, p, body) => page.evaluate(async ([m, p, b]) => {
     const r = await fetch(p, { method: m, headers: { 'X-Certsmith': '1', 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
     const t = await r.text(); if (!r.ok) throw new Error(p + ': ' + t); return t ? JSON.parse(t) : null;
   }, [method, p, body]);
-  const field = (root, label) => root.locator('.field', { has: page.locator('label', { hasText: new RegExp('^' + label) }) }).first().locator('input,select,textarea').first();
+  // form fields are found by their label; dialogs are role=dialog (role=alertdialog for questions)
+  const field = (root, label) => root.getByLabel(new RegExp('^' + label)).first();
+  const dialog = () => page.locator('[role=dialog]').first();
+  const noDialog = (timeout) => page.waitForFunction(() => !document.querySelector('[role=dialog]'), null, { timeout: timeout || 30000 });
   try {
     for (let i = 0; ; i++) { try { await page.goto(URL_); break; } catch (e) { if (i > 40) throw e; await new Promise(r => setTimeout(r, 250)); } }
     await api('POST', '/api/login', { username: 'admin', password: 'correct horse battery' });
@@ -32,7 +36,7 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     const [win] = await Promise.all([page.waitForEvent('popup'), page.click('#readme-btn')]);
     await win.waitForLoadState();
     assert(/Readme/.test(await win.title()), 'the Readme opens in its own window');
-    assert(await page.locator('.modal').count() === 0, 'and not in a dialog');
+    assert(await page.locator('[role=dialog]').count() === 0, 'and not in a dialog');
     let again = false; page.once('popup', () => { again = true; });
     await page.click('#readme-btn'); await page.waitForTimeout(500);
     assert(!again, 'a second press opens no second window');
@@ -51,11 +55,11 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     await page.reload(); await page.waitForSelector('#readme-btn');
 
     // Settings: test builds, and a saved login
-    const tab = name => page.locator('nav button, nav a, .tab, [role=tab]').filter({ hasText: new RegExp('^' + name) }).first().click();
+    const tab = name => page.locator('header nav a, header nav button').filter({ hasText: new RegExp('^' + name) }).first().click();
     await tab('Settings');
     assert(await page.getByText('Offer test builds').count() === 1, 'Settings offers test builds');
     await page.getByRole('button', { name: 'Add login' }).click();
-    let m = page.locator('.modal');
+    let m = dialog();
     await field(m, 'Name').fill('Shared one');
     await field(m, 'Account').fill('cs-web');
     await field(m, 'Sign in with').selectOption('password');
@@ -63,14 +67,14 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     assert(!(await field(m, 'SSH private key').isVisible()), 'and the key is not');
     await field(m, 'Account password').fill('log in 1');
     await m.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.waitForSelector('.modal', { state: 'detached' });
+    await noDialog();
     await page.getByText('Shared one').first().waitFor();
     assert(true, 'the login is listed');
 
     // the target
     await tab('Targets');
     await page.getByRole('button', { name: 'Add target' }).first().click();
-    m = page.locator('.modal').first();
+    m = dialog();
     await field(m, 'Vendor').selectOption('Linux server');
     await field(m, 'Name').fill('Web server');
     await field(m, 'Host').fill('localhost');
@@ -80,7 +84,7 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     assert(true, 'and its public half is shown');
     await field(m, 'Login').selectOption({ label: 'Shared one (cs-web)' });
     assert(!(await m.getByRole('button', { name: 'Generate key' }).isVisible()), 'a saved login replaces the login fields');
-    const certSel = m.locator('select').filter({ has: page.locator('option', { hasText: 'web' }) }).first();
+    const certSel = field(m, 'Certificate');
     if (!(await certSel.inputValue())) await certSel.selectOption({ index: 1 });
     assert(await m.getByRole('button', { name: 'Test connection' }).isVisible(), 'Test connection is there');
     await m.getByRole('button', { name: 'Test connection' }).click();
@@ -91,7 +95,7 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     await m.getByText('7 certificates found').waitFor({ timeout: 60000 });
     assert(true, 'the certificates are found');
     assert(await m.getByText('Docker container hc-prog:8104').count() > 0, 'Hypercorn started by its own code in a container is found by its files');
-    const boxes = m.locator('table.ztna input[type=checkbox]');
+    const boxes = m.locator('table [role=checkbox]');
     for (let i = 0; i < 7; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
     // files that no recognised server names, entered by hand: shown again with what they hold
     await m.getByText('Enter the files yourself').click();
@@ -100,12 +104,12 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     await field(m, 'Then').selectOption('none');
     await m.getByRole('button', { name: 'Add these files' }).click();
     await m.getByText('8 certificates found').waitFor({ timeout: 60000 });
-    assert(await m.getByText('entered by hand').count() === 1 && await m.locator('table.ztna input[type=checkbox]:checked').count() === 8, 'the files entered by hand are listed, and ticked with the rest');
+    assert(await m.getByText('entered by hand').count() === 1 && await m.locator('table [role=checkbox][aria-checked=true]').count() === 8, 'the files entered by hand are listed, and ticked with the rest');
     await m.getByText('Limit what this account may do with sudo').click();
-    assert(/cs-web ALL=\(tomcat\) \S*tee -- \/opt\/cs\/app\.pem/.test(await m.locator('details.howto pre').last().innerText()), 'the sudo rules are shown');
+    assert(/cs-web ALL=\(tomcat\) \S*tee -- \/opt\/cs\/app\.pem/.test(await m.locator('pre').filter({ hasText: 'ALL=' }).last().innerText()), 'the sudo rules are shown');
     await page.screenshot({ path: '/tmp/ui-target.png', fullPage: true });
     await m.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.waitForSelector('.modal', { state: 'detached', timeout: 90000 });
+    await noDialog(90000);
     await tab('Certificates');
     await page.getByRole('button', { name: 'Deploy', exact: true }).first().click();
     for (let i = 0; ; i++) {
@@ -123,7 +127,7 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     // the saved target opens with its choices, and the call log shows the commands
     await page.reload(); await page.waitForSelector('#readme-btn'); await tab('Targets');
     await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
-    m = page.locator('.modal').first();
+    m = dialog();
     assert(await m.getByText('Tomcat').count() > 0, 'the choices are there when the target is edited');
     await m.getByRole('button', { name: 'API calls' }).click();
     await page.getByText('SSH tee').first().waitFor();
