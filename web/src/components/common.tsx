@@ -16,14 +16,14 @@ export type Tone = "idle" | "ok" | "warn" | "bad" | "info"
 // A small coloured status label. With a title it explains itself on hover.
 export function Chip({ tone = "idle", title, children, className }: { tone?: Tone; title?: string; children: React.ReactNode; className?: string }) {
   const b = (
-    <Badge variant={tone} className={cn("cursor-default", className)}>
+    <Badge variant={tone} className={cn("h-auto min-h-5 max-w-full cursor-default text-left leading-tight whitespace-normal", className)}>
       {children}
     </Badge>
   )
   if (!title) return b
   return (
     <Tooltip>
-      <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>{b}</TooltipTrigger>
+      <TooltipTrigger render={<span className="inline-flex max-w-full" tabIndex={0} />}>{b}</TooltipTrigger>
       <TooltipContent className="max-w-xs">{title}</TooltipContent>
     </Tooltip>
   )
