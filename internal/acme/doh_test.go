@@ -29,6 +29,13 @@ func splitDNS(t *testing.T) string {
 			rr, _ := dns.NewRR("good.example. 300 IN SOA ns.good.example. h.good.example. 1 900 300 2419200 10800")
 			r.Answer = append(r.Answer, rr)
 		}
+		// an Active Directory zone the network keeps to itself, and a sub-zone that is delegated in public too
+		for _, z := range []string{"lab.example.co.uk.", "pub.example.co.uk."} {
+			if q.Question[0].Name == z && q.Question[0].Qtype == dns.TypeSOA {
+				rr, _ := dns.NewRR(z + " 300 IN SOA dc03." + z + " hostmaster." + z + " 1 900 300 2419200 10800")
+				r.Answer = append(r.Answer, rr)
+			}
+		}
 		if q.Question[0].Name == "co.uk." && q.Question[0].Qtype == dns.TypeSOA {
 			rr, _ := dns.NewRR("co.uk. 300 IN SOA dns1.nic.uk. hostmaster.nominet.org.uk. 1 900 300 2419200 10800")
 			r.Answer = append(r.Answer, rr)
@@ -177,5 +184,41 @@ func TestStandingRecordLookupsUseDoHWhereLocalDNSAnswersForTheDomain(t *testing.
 	_, _ = dnspersist01.DefaultClient().LookupTXT(context.Background(), "_validation-persist.example.co.uk.")
 	if *asked != before {
 		t.Error("the relay was still used after the issuance")
+	}
+}
+
+// An internal Active Directory zone (lab.example.co.uk) looks like a proper zone locally, but the DNS provider
+// and the CA only know example.co.uk: public DNS decides.
+func TestAnInternalSubZoneIsCheckedAgainstPublicDNS(t *testing.T) {
+	asked := fakeDoH(t, "example.co.uk.")
+	localDNS = []string{splitDNS(t)}
+	var log bytes.Buffer
+	res, stop, err := zoneResolvers(context.Background(), nil, []string{"*.lab.example.co.uk"}, &log)
+	defer stop()
+	if err != nil || len(res) != 1 || !strings.HasPrefix(res[0], "127.0.0.1:") || *asked == 0 {
+		t.Fatalf("%v %v asked %d", res, err, *asked)
+	}
+	if !strings.Contains(log.String(), "DNS answered lab.example.co.uk, a zone public DNS does not have: public DNS has the name in example.co.uk") {
+		t.Errorf("log: %s", log.String())
+	}
+	if z, err := zoneOf(context.Background(), res, "_acme-challenge.lab.example.co.uk."); err != nil || z != "example.co.uk." {
+		t.Fatalf("%q %v", z, err)
+	}
+	if z, via, err := FindZone(context.Background(), nil, "_acme-challenge.lab.example.co.uk."); err != nil || z != "example.co.uk." || !strings.Contains(via, "a zone public DNS does not have") {
+		t.Errorf("%q %q %v", z, via, err)
+	}
+}
+
+func TestASubZonePublicDNSAgreesWithStaysLocal(t *testing.T) {
+	asked := fakeDoH(t, "pub.example.co.uk.")
+	localDNS = []string{splitDNS(t)}
+	var log bytes.Buffer
+	res, stop, err := zoneResolvers(context.Background(), nil, []string{"*.pub.example.co.uk"}, &log)
+	stop()
+	if err != nil || res != nil || log.Len() != 0 || *asked == 0 {
+		t.Errorf("a delegated sub-zone public DNS agrees with must be left to local DNS: %v %v asked %d %q", res, err, *asked, log.String())
+	}
+	if z, via, err := FindZone(context.Background(), nil, "_acme-challenge.pub.example.co.uk."); err != nil || z != "pub.example.co.uk." || via != "this network's DNS" {
+		t.Errorf("%q %q %v", z, via, err)
 	}
 }

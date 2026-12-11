@@ -128,6 +128,14 @@ func zoneOf(ctx context.Context, resolvers []string, fqdn string) (string, error
 	return zone, nil
 }
 
+// belowRegistered reports whether a zone is below the registered domain, as lab.example.co.uk is below
+// example.co.uk. Such a zone can be one a network keeps to itself, so it is checked against public DNS.
+func belowRegistered(zone string) bool {
+	name := strings.ToLower(strings.TrimSuffix(zone, "."))
+	reg, err := publicsuffix.EffectiveTLDPlusOne(name)
+	return err == nil && reg != name
+}
+
 var publicSuffix = func(name string) (string, bool) { return publicsuffix.PublicSuffix(name) }
 
 func challengeName(domain string) string {
@@ -146,17 +154,39 @@ func zoneResolvers(ctx context.Context, chosen, domains []string, log io.Writer)
 		first, where = chosen, "The DNS resolvers set in Settings ("+strings.Join(chosen, ", ")+")"
 	}
 	var bad []string
+	var relay *dohRelay
 	for _, d := range domains {
-		if _, err := zoneOf(ctx, first, challengeName(d)); err != nil {
+		z, err := zoneOf(ctx, first, challengeName(d))
+		if err != nil {
 			bad = append(bad, d+" ("+shortDNSErr(err)+")")
+			continue
+		}
+		if !belowRegistered(z) {
+			continue
+		}
+		// a zone below the registered domain may be one the network keeps for itself (an Active Directory
+		// domain such as lab.example.co.uk): the public must have it too, or the record goes nowhere the CA looks
+		if relay == nil {
+			if relay, err = startDoHRelay(ctx); err != nil {
+				relay = nil
+				continue // nothing to compare with: keep the local answer
+			}
+		}
+		if pz, perr := zoneOf(ctx, []string{relay.addr}, challengeName(d)); perr == nil && !strings.EqualFold(pz, z) {
+			bad = append(bad, d+" (DNS answered "+strings.TrimSuffix(z, ".")+", a zone public DNS does not have: public DNS has the name in "+strings.TrimSuffix(pz, ".")+")")
 		}
 	}
 	if len(bad) == 0 {
+		if relay != nil {
+			relay.stop()
+		}
 		return chosen, nothing, nil // none chosen: lego uses the system's DNS, as it always has
 	}
-	relay, err := startDoHRelay(ctx)
-	if err != nil {
-		return nil, nothing, err
+	if relay == nil {
+		var err error
+		if relay, err = startDoHRelay(ctx); err != nil {
+			return nil, nothing, err
+		}
 	}
 	for _, d := range domains {
 		if _, err := zoneOf(ctx, []string{relay.addr}, challengeName(d)); err != nil {
@@ -167,7 +197,7 @@ func zoneResolvers(ctx context.Context, chosen, domains []string, log io.Writer)
 	}
 	if log != nil {
 		fmt.Fprintf(log, "%s [CERTSMITH] %s did not give the zone for %s: something answers for the domain itself (a router's "+
-			"local domain, or DNS interception), or does not answer. Asking over DNS-over-HTTPS instead for this issuance.\n",
+			"local domain, an internal Active Directory zone, or DNS interception), or does not answer. Asking over DNS-over-HTTPS instead for this issuance.\n",
 			time.Now().Format("2006/01/02 15:04:05"), where, strings.Join(bad, ", "))
 	}
 	return []string{relay.addr}, relay.stop, nil
@@ -189,14 +219,24 @@ func FindZone(ctx context.Context, chosen []string, fqdn string) (zone, via stri
 		first, where = chosen, "the DNS resolvers set in Settings"
 	}
 	z, lerr := zoneOf(ctx, first, fqdn)
-	if lerr == nil {
+	if lerr == nil && !belowRegistered(z) {
 		return z, where, nil
 	}
 	relay, err := startDoHRelay(ctx)
 	if err != nil {
+		if lerr == nil {
+			return z, where, nil
+		}
 		return "", "", lerr
 	}
 	defer relay.stop()
+	if lerr == nil {
+		pz, perr := zoneOf(ctx, []string{relay.addr}, fqdn)
+		if perr != nil || strings.EqualFold(pz, z) {
+			return z, where, nil
+		}
+		return pz, "DNS-over-HTTPS, because " + where + " answers " + strings.TrimSuffix(z, ".") + ", a zone public DNS does not have", nil
+	}
 	z, err = zoneOf(ctx, []string{relay.addr}, fqdn)
 	if err != nil {
 		return "", "", fmt.Errorf("through %s: %s; over DNS-over-HTTPS: %s", where, shortDNSErr(lerr), shortDNSErr(err))
