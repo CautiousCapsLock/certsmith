@@ -37,7 +37,14 @@ sudo tee /etc/apache2/sites-available/cs.conf >/dev/null <<'END'
 END
 sudo a2enmod -q ssl
 sudo a2ensite -q cs
-sudo systemctl restart apache2
+# Apache is still starting from the install now and then, and a restart at that moment fails: try again, and
+# say why if it keeps failing
+sudo apache2ctl configtest
+for i in 1 2 3 4 5; do
+  sudo systemctl restart apache2 && break
+  [ "$i" = 5 ] && { sudo systemctl status apache2 --no-pager -l; sudo journalctl -u apache2 --no-pager -n 30; exit 1; }
+  sleep 3
+done
 
 sudo sed -i 's#</Service>#<Connector port="8443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateKeystoreFile="/etc/tomcat10/cs.p12" certificateKeystorePassword="ks-pass" certificateKeyAlias="shop" certificateKeystoreType="PKCS12"/></SSLHostConfig></Connector><Connector port="9443" protocol="org.apache.coyote.http11.Http11NioProtocol" SSLEnabled="true"><SSLHostConfig><Certificate certificateFile="/opt/cs/app.pem" certificateKeyFile="/opt/cs/app.key"/></SSLHostConfig></Connector></Service>#' /etc/tomcat10/server.xml
 sudo systemctl restart tomcat10
