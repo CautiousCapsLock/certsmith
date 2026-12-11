@@ -268,6 +268,7 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
   const [busy, setBusy] = React.useState(false)
   const [note, setNote] = React.useState<{ bad: boolean; text: string } | null>(null)
   const chosenRef = React.useRef(chosen)
+  const [editing, setEditing] = React.useState<Binding | null>(null)
 
   const save = (m: Map<string, Binding>) => {
     chosenRef.current = m
@@ -397,18 +398,24 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
                             <Meta>Nothing is restarted</Meta>
                           ) : null}
                           {v?.manual ? (
-                            <button
-                              type="button"
-                              className="text-[13px] text-primary underline"
-                              onClick={() => {
-                                const m = new Map(chosen)
-                                m.delete(v.id)
-                                save(m)
-                                run()
-                              }}
-                            >
-                              Remove
-                            </button>
+                            <div className="flex gap-3">
+                              <button type="button" className="text-[13px] text-primary underline" onClick={() => setEditing(chosen.get(v.id) || v)}>
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="text-[13px] text-primary underline"
+                                onClick={() => {
+                                  const m = new Map(chosen)
+                                  m.delete(v.id)
+                                  if (editing?.id === v.id) setEditing(null)
+                                  save(m)
+                                  run()
+                                }}
+                              >
+                                Remove
+                              </button>
+                            </div>
                           ) : null}
                         </TableCell>
                         <TableCell className="align-top font-mono text-[12px] whitespace-normal">
@@ -454,9 +461,18 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
       ) : null}
       {!onDevice ? (
         <ManualFiles
+          key={editing?.id ?? "new"}
+          editing={editing}
+          onCancel={() => setEditing(null)}
           onAdd={(b) => {
-            const m = new Map(chosen)
+            // an edited entry keeps its place, under its new id if the certificate file changed
+            const m = new Map<string, Binding>()
+            for (const [id, x] of chosen) {
+              if (editing && id === editing.id) m.set(b.id, b)
+              else if (id !== b.id) m.set(id, x)
+            }
             m.set(b.id, b)
+            setEditing(null)
             save(m)
             run() // shows it with what the files hold now, or why it cannot be used
           }}
@@ -467,14 +483,25 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
 }
 
 // Any server that reads its certificate from files, when it is not recognised: the paths, and what to restart.
-function ManualFiles({ onAdd }: { onAdd: (b: Binding) => void }) {
-  const [cert, setCert] = React.useState("")
-  const [key, setKey] = React.useState("")
-  const [chain, setChain] = React.useState("")
-  const [how, setHow] = React.useState("container")
-  const [name, setName] = React.useState("")
-  const [port, setPort] = React.useState("")
+function ManualFiles({ onAdd, editing, onCancel }: { onAdd: (b: Binding) => void; editing: Binding | null; onCancel: () => void }) {
+  // Edit on an entry mounts this again (keyed by the entry) with the entry filled in
+  const [cert, setCert] = React.useState(editing?.cert || "")
+  const [key, setKey] = React.useState(editing?.key || "")
+  const [chain, setChain] = React.useState(editing?.chain || "")
+  const [how, setHow] = React.useState(editing ? (editing.container ? "container" : editing.unit ? "unit" : "none") : "container")
+  const [name, setName] = React.useState(editing?.container || editing?.unit || "")
+  const [port, setPort] = React.useState(editing?.port || "")
   const [msg, setMsg] = React.useState("")
+  const [open, setOpen] = React.useState(!!editing)
+  const clear = () => {
+    setCert("")
+    setKey("")
+    setChain("")
+    setHow("container")
+    setName("")
+    setPort("")
+    setMsg("")
+  }
   const path = /^\/[A-Za-z0-9@._/+-]+$/
   const add = () => {
     setMsg("")
@@ -501,11 +528,7 @@ function ManualFiles({ onAdd }: { onAdd: (b: Binding) => void }) {
       where: "",
     }
     b.where = (b.container ? "Docker container " + b.container : b.unit ? "Service " + b.unit : "Files") + (b.port ? ":" + b.port : "")
-    setCert("")
-    setKey("")
-    setChain("")
-    setName("")
-    setPort("")
+    clear()
     onAdd(b)
   }
   const box = (id: string, v: string, set: (s: string) => void, ph: string, extra?: React.ComponentProps<typeof Input>) => (
@@ -521,7 +544,7 @@ function ManualFiles({ onAdd }: { onAdd: (b: Binding) => void }) {
     />
   )
   return (
-    <Fold summary="Enter the files yourself" className="mt-3">
+    <Fold summary={editing ? "Change the files entered by hand" : "Enter the files yourself"} className="mt-3" open={open} onOpenChange={setOpen}>
       <Help className="mb-3">
         For a server that reads its certificate from files but is not recognised: an application that starts Hypercorn or Uvicorn from its own code, or any
         other. For a container, give the files as they are on this server, in a folder mounted into the container.
@@ -557,9 +580,24 @@ function ManualFiles({ onAdd }: { onAdd: (b: Binding) => void }) {
         })}
       </FormRow>
       {msg ? <ErrText className="mb-2">{msg}</ErrText> : null}
-      <Button type="button" variant="outline" size="sm" onClick={add}>
-        Add these files
-      </Button>
+      <div className="flex gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={add}>
+          {editing ? "Save changes" : "Add these files"}
+        </Button>
+        {editing ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              clear()
+              onCancel()
+            }}
+          >
+            Cancel
+          </Button>
+        ) : null}
+      </div>
     </Fold>
   )
 }
