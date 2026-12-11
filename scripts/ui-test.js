@@ -95,8 +95,8 @@ const assert = (ok, what) => { if (!ok) throw new Error('FAILED: ' + what); cons
     for (let i = 0; i < 7; i++) { assert(await boxes.nth(i).isEnabled() && !(await boxes.nth(i).isChecked()), 'row ' + (i + 1) + ' can be ticked, and is not'); await boxes.nth(i).check(); }
     // files that no recognised server names, entered by hand: shown again with what they hold
     await m.getByText('Enter the files yourself').click();
-    await field(m, 'Certificate file (the full chain is written to it)').fill('/etc/ssl/cs/manual.pem');
-    await field(m, 'Key file (empty: the key goes into the certificate file)').fill('/etc/ssl/cs/manual.key');
+    await field(m, 'Certificate file').fill('/etc/ssl/cs/manual.pem');
+    await field(m, 'Key file').fill('/etc/ssl/cs/manual.key');
     await field(m, 'Then').selectOption('none');
     await m.getByRole('button', { name: 'Add these files' }).click();
     await m.getByText('8 certificates found').waitFor({ timeout: 60000 });
