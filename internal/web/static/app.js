@@ -54,6 +54,7 @@ let me = '';         // signed-in user
 let users = [];      // all users (names only)
 let schema = null;   // plugin descriptors
 let view = 'overview';
+let canUpdate = false;
 let appVersion = '', updateInfo = null; // what the server says about this build and newer releases
 let modalOpen = false;
 
@@ -102,7 +103,8 @@ async function refresh(opts) {
     uiCert = res.ui_cert || {};
     appVersion = res.version || '';
     updateInfo = res.update || null;
-    for (const k of ['dns_providers', 'certificates', 'targets', 'events', 'pending_dns']) S[k] = S[k] || [];
+    canUpdate = !!res.can_update;
+    for (const k of ['dns_providers', 'certificates', 'targets', 'events', 'pending_dns', 'logins']) S[k] = S[k] || [];
     if (!schema) schema = await api('GET', '/api/schema');
     // never redraw the Settings page over changes that are not saved: the data is kept up to date, the boxes are left alone
     if (!modalOpen && !authing && !(opts && opts.background && userIsEditing()) && !(view === 'settings' && settingsUnsaved())) { render(); lastSig = sig; }
@@ -393,6 +395,50 @@ async function releaseNotesDialog(info) {
 }
 
 // A command to paste into a terminal: shown as text, selectable with one click, with a Copy button.
+// Updates CertSmith from the page: the user's own password, then the progress. The page loses its connection
+// while the service restarts, which is expected, and reloads once the new version answers.
+function updateDialog(version) {
+  const mine = fieldEl({ key: 'mine', label: 'Your password, to confirm', type: 'password', autocomplete: 'current-password' }, '');
+  const line = h('div', { class: 'meta', role: 'status', style: 'margin-top:10px' });
+  const from = appVersion;
+  let running = false;
+  const follow = async () => {
+    const started = Date.now();
+    while (Date.now() - started < 15 * 60 * 1000) {
+      await new Promise(r => setTimeout(r, 2000));
+      let r;
+      try {
+        const resp = await fetch('/api/update/status', { credentials: 'same-origin', headers: { 'X-Certsmith': '1' } });
+        if (resp.status === 401 || resp.status === 403) { location.reload(); return; } // it restarted, and asks to sign in again
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        r = await resp.json();
+      } catch (_) { line.textContent = 'CertSmith is restarting…'; continue; }
+      const st = r.status && r.status.version === version && new Date(r.status.time).getTime() > began ? r.status : null;
+      if (r.version !== from) { line.textContent = 'Updated to ' + plainVersion(r.version) + '. Reloading…'; setTimeout(() => location.reload(), 1200); return; }
+      if (st && st.state === 'failed') throw new Error('The update failed while ' + st.step + ': ' + st.message);
+      if (st && st.state === 'working') line.textContent = 'Now ' + st.step + '…';
+    }
+    throw new Error('The update did not finish in time. On the server, journalctl -u certsmith-update shows why.');
+  };
+  let began = 0;
+  modal('Update to version ' + plainVersion(version), h('div', {},
+    h('p', {}, 'The release is downloaded and its signature checked. Running work is ended, the data is backed up on this server, and CertSmith restarts: this page is away for about a minute. If the new version does not start, the previous one is put back.'),
+    mine.wrap, line),
+  close => [h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: () => { if (!running) close(); } }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: e => submit(e.target, async () => {
+      if (!mine.get()) throw new Error('Enter your own password to confirm');
+      running = true;
+      try {
+        // judged by this server's clock, so that an earlier update's outcome is not taken for this one's
+        const before = await api('GET', '/api/update/status');
+        began = before.status ? new Date(before.status.time).getTime() : 0;
+        await api('POST', '/api/update/apply', { version, confirm: mine.get() });
+        line.textContent = 'Starting…';
+        await follow();
+      } finally { running = false; }
+    }) }, 'Update now')]);
+}
+
 function commandBlock(text) {
   let timer;
   const btn = h('button', { type: 'button', class: 'btn small ghost copybtn', title: 'Copy the command to the clipboard' }, 'Copy');
@@ -541,7 +587,7 @@ const stamp = d => {
 
 // Did the device refuse this call? Its own account of the answer wins over the HTTP status, because
 // FortiManager and FortiAnalyzer answer HTTP 200 and put the real result inside.
-const callFailed = c => !!c.error || !c.status || (c.answer ? !!c.failed : c.status >= 400);
+const callFailed = c => c.proto === 'ssh' ? !!c.error || !!c.exit : !!c.error || !c.status || (c.answer ? !!c.failed : c.status >= 400);
 
 // Does this kind of target talk to a device over an API at all? (Files and monitor-only targets do not.)
 const usesAPI = kind => ((schema.targets.find(d => d.kind === kind) || {}).calls || []).some(d => d.method !== '-');
@@ -564,7 +610,7 @@ function callsPanel(t) {
   const paint = calls => {
     if (!calls.length) { box.textContent = 'Nothing has been sent to this device yet. Use Test connection or Deploy.'; return; }
     box.replaceChildren(...calls.map(c => {
-      const line = `${stamp(c.time)}  ${c.op.padEnd(6)}  ${c.detail || c.method + ' ' + c.path}  ->  ${c.status || 'no reply'}`
+      const line = `${stamp(c.time)}  ${c.op.padEnd(6)}  ${c.detail || c.method + ' ' + c.path}  ->  ${c.proto === 'ssh' ? (c.exit < 0 ? 'no reply' : c.exit ? 'exit ' + c.exit : 'ok') : c.status || 'no reply'}`
         + (c.answer ? '  ' + c.answer : '') + (c.error ? '  ' + c.error : '') + `  (${c.ms} ms)`;
       return h('div', { class: callFailed(c) ? 'bad' : '' }, line);
     }));
@@ -628,6 +674,53 @@ function logPanel(c) {
   d.addEventListener('toggle', () => { if (d.open) { openLogs.add(c.id); load(); } else openLogs.delete(c.id); });
   if (d.open) { requestAnimationFrame(place); load(); }
   return h('div', { class: 'logrow' }, d);
+}
+
+// The standing record a dns-persist-01 certificate relies on: what to publish (once), and whether it is
+// there. It is drawn from what the last check stored on the certificate; "Check record" asks the CA what
+// it needs and looks in DNS now.
+function persistPanel(c) {
+  const p = byId(S.dns_providers, c.dns_id);
+  if (!isPersist(p)) return null;
+  const st = c.persist;
+  const recs = (st && st.records) || [];
+  const tone = r => r.status === 'found' ? 'ok' : r.status === 'mismatch' ? 'warn' : 'bad';
+  const btn = h('button', { class: 'btn small', title: 'Asks the CA which record each name needs, then looks for it in DNS. Nothing is issued or changed.' }, 'Check record');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; btn.textContent = 'Checking…';
+    try { await api('POST', '/api/certs/' + c.id + '/persist', {}); } catch (e) { toast(e.message, true); }
+    await refresh();
+  });
+  const rec = r => {
+    const head = h('div', { class: 'row wrap' }, chip(r.status === 'found' ? 'in place' : r.status === 'mismatch' ? 'does not match' : r.status === 'missing' ? 'not published' : 'problem', tone(r)),
+      h('strong', {}, r.domain + (r.wildcard ? ' (and *.' + r.domain + ')' : '')),
+      r.until ? h('span', { class: 'meta' }, 'valid until ' + fmt(new Date(r.until * 1000).toISOString())) : null);
+    if (r.status === 'error' && !r.value) {
+      return h('div', { class: 'precord' }, head, h('div', { class: 'err small' }, r.detail || ''),
+        r.offered && r.offered.length ? h('div', { class: 'meta' }, 'The CA offered: ' + r.offered.join(', ') + (p.kind ? '. DNS-01 will be used.' : '.')) : null);
+    }
+    const blocks = [
+      h('div', { class: 'meta' }, 'TXT record name'), commandBlock(r.name),
+      h('div', { class: 'meta' }, 'TXT record value'), commandBlock(r.value)];
+    if (r.status === 'found') { // nothing to do: keep it out of the way
+      return h('div', { class: 'precord' }, head, h('details', { class: 'howto' }, h('summary', {}, 'Show the record'), blocks));
+    }
+    return h('div', { class: 'precord' }, head,
+      h('div', { class: 'meta' }, 'Add this as a TXT record at your DNS provider, then press Check record.'), blocks,
+      r.detail ? h('div', { class: 'err small' }, r.detail) : null,
+      r.seen && r.seen.length ? h('div', { class: 'meta' }, 'Published there now: ', r.seen.map(v => h('span', { class: 'mono' }, v + ' '))) : null);
+  };
+  const bad = recs.filter(r => r.status !== 'found').length;
+  return h('div', { class: 'persistrow' },
+    h('div', { class: 'row wrap' },
+      h('strong', {}, 'Standing DNS record (dns-persist-01)'),
+      !st ? chip('not checked yet') : st.error && !recs.length ? chip('could not be checked', 'bad') : bad ? chip(bad + ' to publish', 'warn') : chip('in place', 'ok'),
+      h('div', { class: 'grow' }), btn),
+    h('div', { class: 'meta' }, !st
+      ? 'Publish one TXT record per name, once. After that CertSmith issues and renews without writing to DNS. Use Check record to see exactly what to publish.'
+      : 'Last checked ' + stamp(st.checked_at) + '. The record names this CA and the ACME account; remove it to end the authorisation.'),
+    st && st.error ? h('div', { class: 'err small' }, st.error) : null,
+    recs.map(rec));
 }
 
 function issuingTooltip(c) {
@@ -704,7 +797,7 @@ function certCard(c) {
         h('div', { class: 'meta' }, c.source === 'import'
           ? `${c.issuer || 'unknown issuer'} · serial ${(c.serial || '').slice(0, 12)}… · ${c.key_type} · imported ${fmt(c.imported_at)}`
           : c.serial
-          ? `${c.issuer || 'unknown issuer'} · serial ${c.serial.slice(0, 12)}… · ${c.key_type} · ${c.dns_id ? (byId(S.dns_providers, c.dns_id) || {}).kind === '' ? authorityLabel(byId(S.dns_providers, c.dns_id)) + ' (' + byId(S.dns_providers, c.dns_id).name + ', names validated at the CA)' : authorityLabel(byId(S.dns_providers, c.dns_id) || {}) + ' via DNS-01 (' + ((byId(S.dns_providers, c.dns_id) || {}).name || '?') + ')' : 'no certificate provider'}`
+          ? `${c.issuer || 'unknown issuer'} · serial ${c.serial.slice(0, 12)}… · ${c.key_type} · ${c.dns_id ? (byId(S.dns_providers, c.dns_id) || {}).kind === '' ? authorityLabel(byId(S.dns_providers, c.dns_id)) + ' (' + byId(S.dns_providers, c.dns_id).name + (isPersist(byId(S.dns_providers, c.dns_id)) ? ', names validated with a standing record)' : ', names validated at the CA)') : authorityLabel(byId(S.dns_providers, c.dns_id) || {}) + (isPersist(byId(S.dns_providers, c.dns_id)) ? ' via dns-persist-01 (' : ' via DNS-01 (') + ((byId(S.dns_providers, c.dns_id) || {}).name || '?') + ')' : 'no certificate provider'}`
           : 'not issued yet'),
         c.last_error ? h('div', { class: 'err' }, 'Last error: ' + c.last_error) : null,
         // folded: say what is hidden, so a problem under a closed certificate is still seen
@@ -726,6 +819,7 @@ function certCard(c) {
               c.serial ? 'Renew now' : 'Issue now'),
         c.serial && !c.issuing ? h('button', { class: 'btn small ghost', title: 'Download the certificate and its private key as a file, for a device CertSmith cannot deploy to', onclick: () => exportForm(c) }, 'Download') : null,
         h('button', { class: 'btn small ghost', onclick: () => c.source === 'import' ? importedEditForm(c) : certForm(c) }, 'Edit'))),
+    folded || c.source === 'import' ? null : persistPanel(c),
     folded || c.source === 'import' ? null : logPanel(c),
     folded ? null : h('div', { class: 'targets' },
       ts.length ? ts.map(t => targetRow(t, c))
@@ -1331,7 +1425,9 @@ const caLabel = p => {
 };
 const authorityLabel = p => isEAB(p) ? caLabel(p) : "Let's Encrypt";
 // a provider at a CA that validates domains in the account has no DNS credentials at all
-const dnsLabel = p => p.kind ? providerLabel(p.kind) : 'None (validated at the CA)';
+const isPersist = p => !!p && p.validation === 'dns-persist-01';
+const dnsLabel = p => isPersist(p) ? 'dns-persist-01' + (p.kind ? ', ' + providerLabel(p.kind) + ' as the fallback' : ', no DNS credentials')
+  : p.kind ? providerLabel(p.kind) : 'None (validated at the CA)';
 // the ACME directory a certificate comes from: its provider's own CA, or the Let's Encrypt one chosen in Settings
 const effectiveDir = c => { const p = byId(S.dns_providers, c.dns_id); return isEAB(p) ? p.directory : S.settings.acme_directory; };
 const dirLabel = d => d === 'production' ? "Let's Encrypt" : d === 'staging' ? "Let's Encrypt (staging)" : d === 'selfsigned' ? 'the built-in test CA' : d;
@@ -1557,7 +1653,7 @@ function certForm(c) {
   });
 }
 
-const VENDOR_ORDER = ['Fortinet', 'Proxmox', 'Generic'];
+const VENDOR_ORDER = ['Fortinet', 'Proxmox', 'Linux server', 'Generic'];
 
 // Vendor drop-down, then the type for that vendor, then that type's form.
 function pluginForm(kinds, current, extra, opts) {
@@ -1575,7 +1671,7 @@ function pluginForm(kinds, current, extra, opts) {
   const holder = h('div');
   let form;
   // the main product of each vendor first, the rest alphabetical
-  const KIND_ORDER = ['fortigate', 'fortimanager', 'fortianalyzer', 'forticlientems', 'pve', 'webhook', 'files', 'watch'];
+  const KIND_ORDER = ['fortigate', 'fortimanager', 'fortianalyzer', 'fortiadc', 'fortiweb', 'forticlientems', 'pve', 'webhook', 'files', 'watch'];
   const kindRank = d => { const i = KIND_ORDER.indexOf(d.kind); return i < 0 ? 99 : i; };
   const fillKinds = keep => {
     const ordered = kinds.filter(k => vendorOf(k) === vendorSel.value).sort((a, b) => kindRank(a) - kindRank(b) || a.label.localeCompare(b.label));
@@ -1608,11 +1704,18 @@ function pluginForm(kinds, current, extra, opts) {
       form.ztna = panel;
       anchor.after(panel.node);
     }
+    if (form.by.private_key) form.by.private_key.wrap.append(sshKeyPanel(form));
+    if (form.by.login) loginPicker(form, d, current);
+    if (d.discover && form.by.bindings) {
+      const panel = bindingsPanel(form, kindSel.value, current, opts);
+      form.ztna = panel; // looked at again after a passing test
+      form.by.verify.wrap.before(panel.node);
+    }
     // Test connection sits right under the address and the token: they are all it needs, and a pass
     // goes on to show what the device offers (see afterTest)
     if (opts.testBlock) {
       const block = opts.testBlock, btn = opts.testBtn, msg = opts.testMsg;
-      const secret = d.fields.find(f => f.type === 'password' && f.secret && form.by[f.key]);
+      const secret = d.fields.find(f => f.type === 'password' && f.secret && !f.show_if && form.by[f.key]);
       if (d.kind === 'watch') {
         block.style.display = 'none'; // nothing to test
       } else if (secret) {
@@ -1638,7 +1741,7 @@ function pluginForm(kinds, current, extra, opts) {
         const pin = form.by.pin_sha256.input.value.replace(/[:\s]/g, '').toLowerCase();
         trust.replaceChildren();
         if (!pin) return;
-        trust.append('Trusting the certificate this device presented (SHA-256 ' + pin.slice(0, 16) + '…) ',
+        trust.append((form.by.private_key ? 'Trusting the SSH host key this server presented (SHA-256 ' : 'Trusting the certificate this device presented (SHA-256 ') + pin.slice(0, 16) + '…) ',
           h('button', { type: 'button', class: 'linklike', onclick: () => { form.by.pin_sha256.input.value = ''; paint(); } }, 'Forget'));
       };
       form.paintTrust = paint;
@@ -1726,12 +1829,29 @@ function providerForm(p, authority) {
   // account ahead of time, where the CA never sets a challenge.
   const pf = pluginForm(sortedDNS(), p, null, { typeLabel: 'DNS provider' });
   const noDnsChk = h('input', { type: 'checkbox' });
-  noDnsChk.checked = !isNew && isEAB(p) && p.kind === '';
-  const noDnsField = h('div', { class: 'field check' }, h('label', {}, noDnsChk, 'This CA validates my domains in my account: no DNS credentials'),
-    h('div', { class: 'help' }, 'Choose this if you validate your domains in the CA account ahead of time. CertSmith then answers no challenges. If the CA does ask for one, the issuance fails and says so.'));
-  const dnsBlock = h('div', {},
-    h('div', { class: 'sect' }, 'DNS credentials'),
-    h('p', { class: 'meta', style: 'margin:0 0 12px' }, 'Used to publish the temporary TXT record that proves you own the names (DNS-01).'), pf.node);
+  noDnsChk.checked = !isNew && p.kind === '';
+  const noDnsText = h('span', {});
+  const noDnsHelp = h('div', { class: 'help' });
+  const noDnsField = h('div', { class: 'field check' }, h('label', {}, noDnsChk, noDnsText), noDnsHelp);
+  const dnsIntro = h('p', { class: 'meta', style: 'margin:0 0 12px' });
+  const dnsHead = h('div', { class: 'sect' }, 'DNS credentials');
+  const dnsBlock = h('div', {}, dnsHead, dnsIntro, pf.node);
+
+  // ---- how names are proved: a temporary record on every issuance (DNS-01), or one standing record
+  // published once (dns-persist-01). The end date is part of the record, so it lives on the provider.
+  const valSel = h('select', {},
+    h('option', { value: 'dns-01' }, 'DNS-01: a temporary record, written and removed on every issuance'),
+    h('option', { value: 'dns-persist-01' }, 'dns-persist-01: one standing record, published once (experimental)'));
+  valSel.value = isPersist(p) ? 'dns-persist-01' : 'dns-01';
+  const untilIn = h('input', { type: 'date', value: p.persist_until ? String(p.persist_until).slice(0, 10) : '' });
+  const untilField = h('div', { class: 'field' }, h('label', {}, 'Authorisation ends (optional)'), untilIn,
+    h('div', { class: 'help' }, 'Written into the record, so the CA stops accepting it after the end of that day (UTC). CertSmith alerts 30 days before. Changing it changes the record: publish the new one first. Empty means it stays valid until you remove the record.'));
+  const persistHelp = h('div', { class: 'help' },
+    'You publish one TXT record per domain, at _validation-persist.<domain>, naming the CA and this ACME account. After that nothing is written to DNS when certificates are issued or renewed, so no DNS credentials are needed. ' +
+    'The ACME account key becomes the authorisation: whoever holds it can get certificates for these names until the record is removed or the end date passes. ' +
+    "Few CAs offer this yet. If this one does not, and DNS credentials are given below, CertSmith falls back to DNS-01.");
+  const valBlock = h('div', {}, h('div', { class: 'sect' }, 'How names are validated'),
+    h('div', { class: 'field' }, h('label', {}, 'Validation method'), valSel, persistHelp), untilField);
   // The name is the person's own: nothing is filled in for them. A hint shows what a good one looks like.
   const imp = isNew ? importPanel(false) : null;
   const paint = () => {
@@ -1739,9 +1859,22 @@ function providerForm(p, authority) {
     const eab = authSel.value === 'eab';
     eabPanel.style.display = eab ? '' : 'none';
     lePanel.style.display = eab || importing ? 'none' : '';
-    const canSkip = eab && !!(presets.find(c => c.id === caSel.value) || {}).prevalidated;
+    const persist = !importing && valSel.value === 'dns-persist-01';
+    valBlock.style.display = importing ? 'none' : '';
+    persistHelp.style.display = persist ? '' : 'none';
+    untilField.style.display = persist ? '' : 'none';
+    const prevalidated = eab && !!(presets.find(c => c.id === caSel.value) || {}).prevalidated;
+    const canSkip = persist || prevalidated;
     noDnsField.style.display = canSkip ? '' : 'none';
     if (!canSkip) noDnsChk.checked = false;
+    noDnsText.textContent = persist ? 'No DNS credentials: names are validated with the standing record only'
+      : 'This CA validates my domains in my account: no DNS credentials';
+    noDnsHelp.textContent = persist
+      ? 'Choose this to renew without any DNS access. If the record is ever missing, issuance stops and says which record to publish. With credentials instead, CertSmith falls back to DNS-01.'
+      : 'Choose this if you validate your domains in the CA account ahead of time. CertSmith then answers no challenges. If the CA does ask for one, the issuance fails and says so.';
+    dnsHead.textContent = persist ? 'DNS credentials (fallback)' : 'DNS credentials';
+    dnsIntro.textContent = persist ? 'Only used if the standing record is missing or the CA does not offer dns-persist-01: they then publish the temporary DNS-01 record.'
+      : 'Used to publish the temporary TXT record that proves you own the names (DNS-01).';
     const noDns = importing || (canSkip && noDnsChk.checked);
     dnsBlock.style.display = noDns ? 'none' : '';
     testBlock.style.display = noDns ? 'none' : '';
@@ -1756,6 +1889,7 @@ function providerForm(p, authority) {
   authSel.addEventListener('change', paint);
   caSel.addEventListener('change', paint);
   noDnsChk.addEventListener('change', paint);
+  valSel.addEventListener('change', paint);
 
   const testDomain = fieldEl({ key: 'td', label: 'Domain to test with', type: 'text', help: 'A domain in the zone these DNS credentials manage, e.g. example.com.' }, '');
   const dnsTest = dnsTestPanel(() => {
@@ -1763,7 +1897,7 @@ function providerForm(p, authority) {
     return { id: isNew ? undefined : p.id, kind: cur.kind, config: cur.config, domain: testDomain.get() };
   });
   const testBlock = h('div', {}, h('div', { class: 'sect' }, 'Test'), testDomain.wrap, dnsTest.node);
-  const body = h('div', {}, name.wrap, authField, eabPanel, lePanel, imp ? imp.node : null, noDnsField, dnsBlock, testBlock);
+  const body = h('div', {}, name.wrap, authField, eabPanel, lePanel, imp ? imp.node : null, valBlock, noDnsField, dnsBlock, testBlock);
   const checkBtn = h('button', { class: 'btn', title: 'Reads the files and shows what they contain, without importing',
     onclick: e => submit(e.target, () => imp.check()) }, 'Check files');
   let closeDialog = () => {}; // set once the dialog exists
@@ -1775,8 +1909,10 @@ function providerForm(p, authority) {
       return;
     }
     const extra = authSel.value === 'eab' ? eabFields() : { authority: 'letsencrypt' };
-    const noDns = authSel.value === 'eab' && noDnsChk.checked && noDnsField.style.display !== 'none';
-    await api(isNew ? 'POST' : 'PUT', isNew ? '/api/dns' : '/api/dns/' + p.id, Object.assign({ name: name.get() }, noDns ? { kind: '', config: {} } : pf.read(), extra));
+    const noDns = noDnsChk.checked && noDnsField.style.display !== 'none';
+    const persist = valSel.value === 'dns-persist-01';
+    const val = persist ? { validation: 'dns-persist-01', persist_until: untilIn.value ? untilIn.value + 'T23:59:59Z' : '0001-01-01T00:00:00Z' } : { validation: 'dns-01' };
+    await api(isNew ? 'POST' : 'PUT', isNew ? '/api/dns' : '/api/dns/' + p.id, Object.assign({ name: name.get() }, noDns ? { kind: '', config: {} } : pf.read(), extra, val));
     closeDialog(); toast('Saved');
   }) }, 'Save');
   modal(isNew ? 'Add certificate provider' : 'Edit certificate provider', body, close => {
@@ -1795,6 +1931,7 @@ function providerForm(p, authority) {
 
 // Asks whether to trust the certificate a device presented. Resolves true when confirmed.
 function confirmTrust(info, previousPin) {
+  if (info.kind === 'ssh') return confirmHostKey(info, previousPin);
   return new Promise(resolve => {
     const colon = fp => (fp.match(/.{1,2}/g) || []).join(':').toUpperCase();
     const prev = (previousPin || '').replace(/[:\s]/g, '').toLowerCase();
@@ -1821,6 +1958,190 @@ function confirmTrust(info, previousPin) {
   });
 }
 
+// The same for the host key of an SSH server: there is no name or issuer to judge by, only the key itself.
+function confirmHostKey(info, previousPin) {
+  return new Promise(resolve => {
+    const changed = !!(previousPin || '').trim();
+    const row = (k, v) => h('tr', {}, h('th', {}, k), h('td', {}, v));
+    const finish = ok => { bg.remove(); resolve(ok); };
+    const bg = h('div', { class: 'modal-bg top' }, h('div', { class: 'modal', role: 'alertdialog', 'aria-label': 'Trust this SSH host key?' },
+      h('h2', {}, changed ? 'This server is presenting a different host key' : "Trust this server's SSH host key?"),
+      h('div', { class: 'body' },
+        changed ? h('p', { class: 'err' }, 'It is not the key you trusted before. Only continue if the server was reinstalled or its host keys were replaced.')
+          : h('p', {}, 'The host key proves that this is the server you mean. Compare it with the one on the server before trusting it.'),
+        h('table', { class: 'kv' }, row('Address', info.endpoint), row('Key type', info.subject), row('Fingerprint', h('span', { class: 'mono fp' }, info.display))),
+        h('p', { class: 'meta' }, 'On the server, this prints the fingerprints of its host keys; one of them must be the one above:'),
+        h('pre', { class: 'acmelog' }, 'for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $k; done')),
+      h('div', { class: 'foot' },
+        h('button', { class: 'btn', onclick: () => finish(false) }, 'Cancel'),
+        h('button', { class: 'btn primary', onclick: () => finish(true) }, 'Trust this key'))));
+    document.getElementById('modal-root').append(bg);
+  });
+}
+
+// Makes the key for a server reached over SSH and shows the one line the server needs. Replacing the key of
+// a saved target means adding the new line on the server, so that is said before it is done.
+function sshKeyPanel(form) {
+  const out = h('div', {});
+  const btn = h('button', { type: 'button', class: 'btn', onclick: e => submit(e.target, async () => {
+    if (form.by.private_key.get() && !confirm('Replace the key? The new one has to be added on the server before it works.')) return;
+    const r = await api('POST', '/api/ssh-key');
+    form.by.private_key.input.value = r.private_key;
+    form.by.private_key.input.dispatchEvent(new Event('input'));
+    out.replaceChildren(
+      h('p', { class: 'help' }, 'Add this line to ~/.ssh/authorized_keys of the account on the server. Copy it now: it is not shown again (a new key can be made at any time). Putting from="ADDRESS",restrict and a space before it limits it to this server and to running commands.'),
+      h('pre', { class: 'acmelog' }, r.public_key));
+  }) }, 'Generate key');
+  return h('div', {}, btn, out);
+}
+
+// Choosing a saved login, or entering one for this server alone.
+function loginPicker(form, d, current) {
+  const own = h('div', {});
+  form.by[d.shared_login[0]].wrap.before(own);
+  d.shared_login.forEach(k => own.append(form.by[k].wrap));
+  const sel = h('select', {}, h('option', { value: '' }, 'Enter a login for this server'),
+    (S.logins || []).map(l => h('option', { value: l.id }, l.name + ' (' + l.config.user + ')')));
+  sel.value = form.by.login.get();
+  const paint = () => { own.style.display = sel.value ? 'none' : ''; };
+  sel.addEventListener('change', () => { form.by.login.input.value = sel.value; paint(); });
+  own.append(h('button', { type: 'button', class: 'linklike', onclick: e => submit(e.target, async () => {
+    const name = prompt('Name for this login, so that other servers can use it:');
+    if (!name) return;
+    const config = Object.fromEntries(d.shared_login.map(k => [k, form.by[k].get()]));
+    const r = await api('POST', '/api/logins', { name, config, from_target: current.id || '' });
+    S.logins = (S.logins || []).concat({ id: r.id, name, config: { user: config.user } });
+    sel.append(h('option', { value: r.id }, name + ' (' + config.user + ')'));
+    sel.value = r.id; sel.dispatchEvent(new Event('change'));
+    toast('Saved. This server now uses it: save the target to keep that.');
+  }) }, 'Save as a login other servers can use…'));
+  own.before(h('div', { class: 'field' }, h('label', {}, 'Login'), sel));
+  paint();
+}
+
+// Add or edit a saved login.
+function loginForm(l) {
+  const isNew = !l;
+  const name = fieldEl({ key: 'name', label: 'Name', type: 'text', required: true }, isNew ? '' : l.name);
+  const form = buildFields(schema.login_fields, isNew ? null : l.config);
+  if (form.by.private_key) form.by.private_key.wrap.append(sshKeyPanel(form));
+  const users = isNew ? [] : S.targets.filter(t => t.config.login === l.id).map(t => t.name);
+  modal(isNew ? 'Add server login' : 'Edit server login', h('div', {}, name.wrap, ...form.nodes,
+    users.length ? h('p', { class: 'meta' }, 'Used by ' + users.join(', ') + '.') : null),
+  close => [
+    !isNew ? h('button', { class: 'btn danger', onclick: e => submit(e.target, async () => {
+      if (!confirm('Delete the login "' + l.name + '"?')) return;
+      await api('DELETE', '/api/logins/' + l.id); close(); toast('Deleted');
+    }) }, 'Delete') : null,
+    h('div', { class: 'grow' }), h('button', { class: 'btn', onclick: close }, 'Cancel'),
+    h('button', { class: 'btn primary', onclick: e => submit(e.target, async () => {
+      await api(isNew ? 'POST' : 'PUT', isNew ? '/api/logins' : '/api/logins/' + l.id, { name: name.get(), config: form.read() });
+      close(); toast('Saved');
+    }) }, 'Save')]);
+}
+
+// What a Linux server uses certificates for: read from the server, ticked here, stored with the target in
+// the hidden "bindings" setting. Nothing is replaced unless it is ticked.
+function bindingsPanel(form, kind, current, opts) {
+  const onDevice = kind !== 'linux'; // an appliance: places that use a certificate, and no sudo
+  let chosen = new Map();
+  try { for (const b of JSON.parse(form.by.bindings.get() || '[]')) chosen.set(b.id, b); } catch (_) { /* chosen again */ }
+  const save = () => { form.by.bindings.input.value = chosen.size ? JSON.stringify([...chosen.values()]) : ''; };
+  const out = h('div'), note = h('div', { class: 'help' });
+  const gone = b => h('label', { class: 'chk' }, (() => {
+    const cb = h('input', { type: 'checkbox' }); cb.checked = true;
+    cb.addEventListener('change', () => { if (cb.checked) chosen.set(b.id, b); else chosen.delete(b.id); save(); });
+    return cb;
+  })(), h('span', {}, b.where));
+  const saved = () => { if (chosen.size) out.replaceChildren(h('div', { class: 'meta' }, 'Chosen:'), ...[...chosen.values()].map(gone)); };
+  const render = res => {
+    const domains = (opts.certDomains ? opts.certDomains() : []) || [];
+    const ids = new Set(), rules = h('pre', { class: 'acmelog' });
+    const ruleOf = new Map();
+    const paintRules = () => { rules.textContent = [...new Set([...chosen.keys()].flatMap(id => ruleOf.get(id) || []))].join('\n') || 'Tick a service first.'; };
+    const body = res.rows.map(r => {
+      const cb = h('input', { type: 'checkbox', 'aria-label': 'Replace the certificate of ' + r.where });
+      const warn = h('div', { class: 'err small' });
+      const v = r.value;
+      if (v) {
+        ids.add(v.id); ruleOf.set(v.id, r.rules || []);
+        cb.checked = chosen.has(v.id);
+        if (cb.checked) chosen.set(v.id, v); // what the server has now
+      } else { cb.disabled = true; }
+      const sync = () => {
+        if (v) { if (cb.checked) chosen.set(v.id, v); else chosen.delete(v.id); }
+        save(); paintRules();
+        warn.textContent = cb.checked && r.name && domains.length && !nameCovered(r.name, domains) ? 'The certificate chosen for this target does not cover ' + r.name + '.' : '';
+      };
+      cb.addEventListener('change', sync); sync();
+      return h('tr', {}, h('td', {}, cb),
+        h('td', {}, r.where, v && v.manual ? ' ' : null, v && v.manual ? chip('entered by hand') : null,
+          r.restart && v ? h('div', { class: 'meta' }, r.group === 'Gunicorn' ? 'Gunicorn is reloaded (or restarted, if its service file has no reload)'
+            : r.group === 'Files' ? (v.container ? 'The container is restarted' : 'The service is restarted') + ': its applications are briefly unavailable'
+            : r.group + ' is restarted: its applications are briefly unavailable') : (v && r.group === 'Files' ? h('div', { class: 'meta' }, 'Nothing is restarted') : null),
+          v && v.manual ? h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); chosen.delete(v.id); save(); run(); } }, 'Remove')) : null),
+        h('td', { class: 'mono' }, (r.files || []).map(f => h('div', {}, f))),
+        h('td', {}, r.subject || (onDevice ? '' : '-'), r.expires ? h('div', { class: 'meta' }, 'expires ' + r.expires) : null, r.why ? h('div', { class: 'err small' }, r.why) : null, warn));
+    });
+    save(); paintRules();
+    out.replaceChildren(
+      h('div', { class: 'meta', style: 'margin:6px 0' }, (res.system || 'Linux') + ' · ' + res.rows.length + (onDevice ? (res.rows.length === 1 ? ' place' : ' places') : (res.rows.length === 1 ? ' certificate' : ' certificates')) + ' found.'),
+      ...(res.notes || []).map(n => h('div', { class: 'help' }, n)),
+      res.rows.length ? h('table', { class: 'list ztna' }, h('thead', {}, h('tr', {}, ['', onDevice ? 'Where' : 'Service', onDevice ? 'Certificate now' : 'Files', onDevice ? '' : 'Certificate now'].map(x => h('th', {}, x)))), h('tbody', {}, body)) : null,
+      ...[...chosen.values()].filter(b => !ids.has(b.id)).map(b => h('div', {}, h('div', { class: 'err small' }, 'Chosen earlier but not found now:'), gone(b))),
+      onDevice ? null : h('details', { class: 'howto' }, h('summary', {}, 'Limit what this account may do with sudo (optional)'),
+        h('p', { class: 'help' }, 'An account with full sudo can do anything on the server. These rules allow only what deploying to the ticked services needs. Put them in a file made with visudo -f /etc/sudoers.d/certsmith and remove the account\'s other sudo rights. Finding certificates again then needs full sudo for a moment.'),
+        rules));
+  };
+  const btn = h('button', { type: 'button', class: 'btn' }, 'Find certificates');
+  const run = async () => {
+    btn.disabled = true; note.className = 'help'; note.textContent = onDevice ? 'Looking at the device…' : 'Looking at the server…';
+    try {
+      const r = await api('POST', '/api/discover-target', { id: current.id || '', kind, config: form.read() });
+      note.textContent = ''; render(r.result);
+    } catch (e) { note.className = 'err small'; note.textContent = e.message; } finally { btn.disabled = false; }
+  };
+  btn.addEventListener('click', run);
+  saved();
+  // Any server that reads its certificate from files, when it is not recognised: the paths, and what to restart.
+  const manual = () => {
+    const inp = (ph, extra) => h('input', Object.assign({ type: 'text', spellcheck: 'false', autocapitalize: 'none', placeholder: ph }, extra || {}));
+    const cert = inp('/srv/app/tls/fullchain.pem'), key = inp('/srv/app/tls/privkey.pem'), chain = inp('optional');
+    const how = h('select', {}, h('option', { value: 'container' }, 'Restart a Docker container'), h('option', { value: 'unit' }, 'Restart a systemd service'),
+      h('option', { value: 'none' }, 'Restart nothing (the server reads them again by itself)'));
+    const name = inp('container or service name'), port = inp('443', { inputmode: 'numeric', style: 'max-width:110px' });
+    const msg = h('div', { class: 'err small' });
+    how.addEventListener('change', () => { name.disabled = how.value === 'none'; });
+    const add = h('button', { type: 'button', class: 'btn' }, 'Add these files');
+    add.addEventListener('click', () => {
+      msg.textContent = '';
+      const p = s => s.value.trim();
+      const path = /^\/[A-Za-z0-9@._\/+-]+$/;
+      if (!path.test(p(cert))) { msg.textContent = 'Give the full path of the certificate file on the server, starting with /.'; return; }
+      for (const [f, what] of [[key, 'key'], [chain, 'chain']]) if (p(f) && !path.test(p(f))) { msg.textContent = 'The ' + what + ' file needs a full path starting with /.'; return; }
+      if (how.value !== 'none' && !/^[A-Za-z0-9][A-Za-z0-9@._-]*$/.test(p(name))) { msg.textContent = 'Name the ' + (how.value === 'unit' ? 'systemd service' : 'container') + ' to restart.'; return; }
+      if (p(port) && !(+p(port) >= 1 && +p(port) <= 65535)) { msg.textContent = 'The port is a number from 1 to 65535, or empty.'; return; }
+      const b = { id: 'files|manual|' + p(cert), type: 'files', manual: true, cert: p(cert), key: p(key), chain: p(chain), port: p(port),
+        unit: how.value === 'unit' ? p(name) : '', container: how.value === 'container' ? p(name) : '' };
+      b.where = (b.container ? 'Docker container ' + b.container : b.unit ? 'Service ' + b.unit : 'Files') + (b.port ? ':' + b.port : '');
+      chosen.set(b.id, b); save();
+      cert.value = key.value = chain.value = name.value = port.value = '';
+      run(); // shows it with what the files hold now, or why it cannot be used
+    });
+    return h('details', { class: 'howto' }, h('summary', {}, 'Enter the files yourself'),
+      h('p', { class: 'help' }, 'For a server that reads its certificate from files but is not recognised: an application that starts Hypercorn or Uvicorn from its own code, or any other. For a container, give the files as they are on this server, in a folder mounted into the container.'),
+      h('div', { class: 'field' }, h('label', {}, 'Certificate file (the full chain is written to it)'), cert),
+      h('div', { class: 'field' }, h('label', {}, 'Key file (empty: the key goes into the certificate file)'), key),
+      h('div', { class: 'field' }, h('label', {}, 'Chain file (only if the server reads the chain from its own file)'), chain),
+      h('div', { class: 'field' }, h('label', {}, 'Then'), how, name),
+      h('div', { class: 'field' }, h('label', {}, 'Port it serves HTTPS on (optional, to check the new certificate is in use)'), port),
+      msg, add);
+  };
+  return { run, node: h('div', { class: 'ztnapanel' }, h('div', { class: 'sect' }, onDevice ? 'Where the device uses certificates' : 'Certificates on this server'),
+    h('p', { class: 'meta', style: 'margin:0 0 8px' }, (onDevice ? 'Test connection looks at the device and lists them here (or press the button to look again). Tick the places that should use this certificate. Nothing changes until you deploy.' : 'Test connection looks at the server and lists them here (or press the button to look again). Tick the ones to replace with this certificate. Looking changes nothing.')),
+    btn, note, out, onDevice ? null : manual()) };
+}
+
 // The API calls page for one target: what was really sent to the device (newest first), and the
 // plugin's own account of what each call is for. Bodies, tokens and keys are never recorded.
 // `pending` is the calls of a connection test on a target that is not saved yet.
@@ -1829,7 +2150,9 @@ function callsDialog(t, pending) {
   const desc = schema.targets.find(d => d.kind === kind) || { label: kind, calls: [] };
   const when = stamp;
   const opName = { test: 'Connection test', deploy: 'Deployment' };
-  const statusChip = c => !callFailed(c) ? chip(String(c.status), 'ok') : chip(c.status ? String(c.status) : 'no reply', 'bad');
+  const statusChip = c => c.proto === 'ssh'
+    ? (callFailed(c) ? chip(c.exit > 0 ? 'exit ' + c.exit : 'no reply', 'bad') : chip('ok', 'ok'))
+    : !callFailed(c) ? chip(String(c.status), 'ok') : chip(c.status ? String(c.status) : 'no reply', 'bad');
   const log = h('div', { class: 'callslog' }, h('div', { class: 'meta' }, 'Loading…'));
   const render = calls => {
     if (!calls.length) { log.replaceChildren(h('div', { class: 'meta' }, 'Nothing has been sent to this device yet. Run a connection test or a deployment and its requests appear here.')); return; }
@@ -1941,7 +2264,7 @@ function targetForm(t, presetCert, presetKind) {
             testMsg.textContent = 'Testing…';
             continue;
           }
-          testMsg.className = 'testmsg bad'; testMsg.textContent = '✗ Certificate not trusted';
+          testMsg.className = 'testmsg bad'; testMsg.textContent = err.data.untrusted.kind === 'ssh' ? '✗ Host key not trusted' : '✗ Certificate not trusted';
           return false;
         }
         testMsg.className = 'testmsg bad'; testMsg.textContent = '✗ ' + err.message;
@@ -2111,13 +2434,15 @@ function renderSettings() {
 
   const proxies = F('trusted_proxies', 'Trusted proxies', 'textarea', (s.trusted_proxies || []).join('\n'),
     { help: 'One address or network per line, for example 192.0.2.5 or 192.0.2.0/24. Only a connection from one of these is believed when it says which client it forwards. Leave empty if nothing sits in front of CertSmith, or to treat every connection as the client itself.' });
+  const testChk = F('test_builds', 'Offer test builds', 'bool', !!s.test_builds,
+    { help: 'Also offers pre-releases, which are for trying out before a release. Going back to an older version is not supported: use this on a test installation.' });
   const updChk = F('update_check', 'Check for updates automatically', 'bool', !s.update_check_disabled,
     { help: 'Asks the release host (api.github.com) once a day whether a newer version has been published. Nothing about this installation is sent.' });
 
   const collect = () => ({
     acme_directory: dir.get(), acme_email: email.get(), renew_before_days: +renew.get() || 30, warn_days: +warn.get() || 14,
     probe_minutes: +probe.get() || 15, keep_on_device: +keepDev.get() || 3, dns_resolvers: resolvers.get(), dns_check: dnsCheck.get(), dns_wait_seconds: +dnsWait.get() || 25,
-    notify_success: !!s.notify_success, webhook_url: hook.get().trim(), update_check_disabled: updChk.get() !== 'true',
+    notify_success: !!s.notify_success, webhook_url: hook.get().trim(), update_check_disabled: updChk.get() !== 'true', test_builds: testChk.get() === 'true',
     trusted_proxies: proxies.get().split(/[\s,]+/).filter(Boolean),
     alert_routing: { email: alertTypes.filter(t => alertBoxes.email[t.id].checked).map(t => t.id), webhook: alertTypes.filter(t => alertBoxes.webhook[t.id].checked).map(t => t.id) },
     smtp: { enabled: sm.enabled.get() === 'true', host: sm.host.get().trim(), port: +sm.port.get() || 587, security: sm.security.get(),
@@ -2138,6 +2463,14 @@ function renderSettings() {
     h('h2', {}, title), intro ? h('p', { class: 'meta', style: 'margin:2px 0 14px' }, intro) : h('div', { style: 'height:12px' }), ...kids);
   const pair = (x, y) => h('div', { class: 'fgrid' }, x.wrap, y.wrap);
 
+  const loginsCard = () => {
+    const list = S.logins || [];
+    return card('Server logins', 'Logins that several Linux servers can use, so that a changed password or key is entered once. They are stored encrypted.',
+      list.length ? h('table', { class: 'list' }, h('tbody', {}, list.map(l => h('tr', {}, h('td', {}, l.name), h('td', { class: 'mono' }, l.config.user),
+        h('td', { class: 'meta' }, l.config.auth === 'password' ? 'password' : 'key'),
+        h('td', { class: 'act' }, h('button', { class: 'btn small ghost', type: 'button', onclick: () => { if (okToLeaveSettings()) loginForm(l); } }, 'Edit')))))) : null,
+      h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn', type: 'button', onclick: () => { if (okToLeaveSettings()) loginForm(null); } }, 'Add login')));
+  };
   const usersCard = () => card('Users', 'All users listed can sign in and have full administrative access. There are no separate roles.',
     h('div', { class: 'userlist' }, users.map(u => h('div', { class: 'userrow' },
       h('div', {}, h('strong', {}, u.name), ' ', u.name === me ? chip('you', 'ok') : null, h('div', { class: 'meta', title: 'Added ' + fmt(u.created) },
@@ -2243,9 +2576,12 @@ function renderSettings() {
           const link = safeLink(info.url);
           kids.push(h('div', { class: 'swline' }, chip('Update available', 'warn'), h('strong', {}, 'Version ' + plainVersion(info.latest)),
             link ? h('a', { href: link, target: '_blank', rel: 'noopener' }, 'Release page') : null));
+          const pre = /-/.test(plainVersion(info.latest));
+          if (canUpdate) kids.push(h('div', { class: 'row', style: 'margin:8px 0' },
+            h('button', { class: 'btn primary', type: 'button', onclick: () => updateDialog(info.latest) }, 'Update now')));
           kids.push(h('p', { class: 'meta', style: 'margin:6px 0 4px' },
-            'To update, run this on the server that runs CertSmith, as root or with sudo. Settings and data are kept, and the previous version is restored if the new one does not start.'));
-          kids.push(commandBlock('bash -c "$(wget -nv -O- https://raw.githubusercontent.com/' + info.repo + '/main/get.sh)"'));
+            (canUpdate ? 'Or run this' : 'To update, run this') + ' on the server that runs CertSmith, as root or with sudo. Settings and data are kept, and the previous version is restored if the new one does not start.'));
+          kids.push(commandBlock((pre ? 'CERTSMITH_VERSION=' + info.latest + ' ' : '') + 'bash -c "$(wget -nv -O- https://raw.githubusercontent.com/' + info.repo + '/main/get.sh)"'));
         } else if (info.latest) {
           kids.push(h('div', { class: 'swline' }, chip('Up to date', 'ok'),
             h('span', { class: 'meta' }, 'The latest published release is ' + plainVersion(info.latest) + '.')));
@@ -2266,7 +2602,7 @@ function renderSettings() {
     return card('Software', 'The installed version, and whether a newer release has been published.',
       h('div', { class: 'swline' }, h('strong', {}, 'Version ' + ver), build ? h('span', { class: 'meta' }, 'build ' + build) : null),
       status, h('div', { class: 'row', style: 'margin:10px 0 6px' }, btn,
-        h('button', { class: 'btn', type: 'button', title: 'What this version brings, and what a newer one would change', onclick: () => releaseNotesDialog(updateInfo) }, 'Release notes')), updChk.wrap);
+        h('button', { class: 'btn', type: 'button', title: 'What this version brings, and what a newer one would change', onclick: () => releaseNotesDialog(updateInfo) }, 'Release notes')), updChk.wrap, testChk.wrap);
   };
 
   // Settings are grouped under bars that fold, so the page can be reduced to the part being worked on.
@@ -2323,6 +2659,7 @@ function renderSettings() {
     group('users', 'Users', 'Accounts and your own password',
       // users are a wide table with a password form: they get the full width
       h('div', { class: 'usersrow' }, usersCard()),
+      h('div', { class: 'usersrow' }, loginsCard()),
       h('div', { class: 'usersrow' }, card('Reverse proxy',
         'If CertSmith is reached through a reverse proxy, list its address here. Sign-in attempts are then counted, limited and recorded against the real client address instead of the proxy, so one person guessing passwords cannot lock everyone else out.',
         proxies.wrap))),
@@ -2342,17 +2679,25 @@ function renderSettings() {
   return page;
 }
 
-// The Readme opens in front of the page, like the other dialogs, as wide as it needs to be. Clicking
-// outside it (or Close) closes it. Its text is the same page that is served as help.html, so there is
-// only one copy to keep right, and that page can still be opened on its own.
-async function openReadme() {
+// The Readme opens in a window of its own, so it can be kept beside the page while following it. Asking
+// again brings that window forward, where the reader left it. Only when the browser refuses to open a
+// window is the same text shown in a dialog of the page instead.
+let readmeWin = null;
+function openReadme() {
+  if (readmeWin && !readmeWin.closed) { readmeWin.focus(); return; }
+  readmeWin = window.open('help.html', 'certsmith-help', 'popup=yes,width=1000,height=820,resizable=yes,scrollbars=yes');
+  if (readmeWin) readmeWin.focus();
+  else readmeDialog();
+}
+
+async function readmeDialog() {
   let doc;
   try {
     const r = await fetch('help.html', { credentials: 'same-origin' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     doc = new DOMParser().parseFromString(await r.text(), 'text/html').querySelector('main.doc');
     if (!doc) throw new Error('no content');
-  } catch (e) { window.open('help.html', '_blank'); return; }
+  } catch (e) { toast('The Readme could not be opened: ' + e.message, true); return; }
   const h1 = doc.querySelector('h1'); if (h1) h1.remove();   // the dialog has its own title
   const sub = doc.querySelector('.sub'); if (sub) sub.remove();
   const body = h('div', { class: 'doc inpage' });
@@ -2366,8 +2711,6 @@ async function openReadme() {
     if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   modal('Readme', body, close => [
-    h('button', { class: 'btn', title: 'Open the Readme in a window of its own, to keep it beside the page',
-      onclick: () => window.open('help.html', 'certsmith-help', 'popup=yes,width=1000,height=820,resizable=yes,scrollbars=yes') }, 'Open in a separate window'),
     h('div', { class: 'grow' }),
     h('button', { class: 'btn primary', onclick: close }, 'Close')]);
   const m = document.querySelector('#modal-root .modal');

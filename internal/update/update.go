@@ -62,6 +62,7 @@ type Checker struct {
 	Client  *http.Client
 
 	mu    sync.Mutex
+	pre   bool // offer pre-releases too
 	last  Info
 	notes []Note // newest first; only the releases newer than Version
 }
@@ -78,6 +79,18 @@ func New(repo, version string) *Checker {
 	c.last = Info{Current: version, Repo: repo}
 	return c
 }
+
+// SetTestBuilds says whether pre-releases are offered too. Changing it forgets what was found.
+func (c *Checker) SetTestBuilds(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pre != on {
+		c.pre, c.notes = on, nil
+		c.last = Info{Current: c.Version, Repo: c.Repo}
+	}
+}
+
+func (c *Checker) testBuilds() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.pre }
 
 // Last returns the most recent result (never nil-safe to modify; it is a copy).
 func (c *Checker) Last() Info {
@@ -151,7 +164,7 @@ func (c *Checker) fetchNotes(ctx context.Context) []Note {
 	}
 	var out []Note
 	for _, r := range rels {
-		if r.Draft || r.Prerelease || !tagRe.MatchString(r.Tag) {
+		if r.Draft || (r.Prerelease && !c.testBuilds()) || !tagRe.MatchString(r.Tag) {
 			continue
 		}
 		if cmp, ok := Compare(r.Tag, c.Version); !ok || cmp <= 0 {
@@ -206,7 +219,11 @@ func (c *Checker) Check(ctx context.Context) Info {
 }
 
 func (c *Checker) fetch(ctx context.Context) (*release, error) {
+	pre := c.testBuilds()
 	url := strings.TrimRight(c.APIBase, "/") + "/repos/" + c.Repo + "/releases/latest"
+	if pre {
+		url = strings.TrimRight(c.APIBase, "/") + "/repos/" + c.Repo + "/releases?per_page=20"
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -228,10 +245,26 @@ func (c *Checker) fetch(ctx context.Context) (*release, error) {
 		return nil, fmt.Errorf("the release host answered HTTP %d", resp.StatusCode)
 	}
 	var rel release
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+	if pre {
+		var all []release
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&all); err != nil {
+			return nil, errors.New("the release host sent an answer that could not be read")
+		}
+		for _, r := range all { // the newest by version: a release is newer than its own test builds
+			if r.Draft || !tagRe.MatchString(r.Tag) {
+				continue
+			}
+			if cmp, ok := Compare(r.Tag, rel.Tag); rel.Tag == "" || (ok && cmp > 0) {
+				rel = r
+			}
+		}
+		if rel.Tag == "" {
+			return nil, errors.New("no published release was found")
+		}
+	} else if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
 		return nil, errors.New("the release host sent an answer that could not be read")
 	}
-	if rel.Draft || rel.Prerelease {
+	if rel.Draft || (rel.Prerelease && !pre) {
 		return nil, errors.New("the latest release is not a stable release")
 	}
 	if !tagRe.MatchString(rel.Tag) {

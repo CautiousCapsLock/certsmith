@@ -51,12 +51,19 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
               -ldflags "-s -w -X main.version=${version}" \
               -o "stage/${pkg}/certsmith-linux-${arch}" ./cmd/certsmith
-            cp deploy/install.sh deploy/certsmith.service "stage/${pkg}/"
+            cp deploy/install.sh deploy/certsmith.service deploy/certsmith-update.service deploy/certsmith-update.path "stage/${pkg}/"
             cp internal/web/static/THIRD_PARTY_NOTICES.txt "stage/${pkg}/"
             tar -C stage -czf "out/${pkg}.tar.gz" "${pkg}"
           done
           (cd out && sha256sum ./*.tar.gz > SHA256SUMS)
           cat out/SHA256SUMS
+
+      # SHA256SUMS.sig is what an installation updating itself trusts. The step fails when the key is missing or
+      # is not the one compiled into the program, so an unsigned release is never published.
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: go run ./scripts/sign out/SHA256SUMS
 
       # Integrity: SHA256SUMS over HTTPS from the repository itself, and a signed build provenance
       # attestation for each archive, which proves it was built from this repository by this workflow:

@@ -30,6 +30,7 @@ import (
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
 	"github.com/CautiousCapsLock/certsmith/internal/secret"
 	"github.com/CautiousCapsLock/certsmith/internal/store"
+	"github.com/CautiousCapsLock/certsmith/internal/targets"
 	"github.com/CautiousCapsLock/certsmith/internal/update"
 )
 
@@ -47,6 +48,9 @@ type Server struct {
 	// SetUpdates after New and are optional (tests, and builds with no release host).
 	Version string
 	Updates *update.Checker
+	// UpdaterUnit is the unit file that has to be there for updating from the page; empty when this build or
+	// this installation cannot.
+	UpdaterUnit string
 
 	autoAuditErr string    // the last failure of the automatic update check that was written to the audit log
 	autoAuditAt  time.Time // and when
@@ -101,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/certs/{id}", s.audited("cert.delete", "cert", s.deleteCert))
 	mux.HandleFunc("POST /api/certs/{id}/renew", s.audited("cert.issue", "cert", s.renewCert))
 	mux.HandleFunc("POST /api/certs/{id}/cancel", s.audited("cert.cancel", "cert", s.cancelCert))
+	mux.HandleFunc("POST /api/certs/{id}/persist", s.audited("cert.persist_check", "cert", s.checkPersist))
 	mux.HandleFunc("GET /api/certs/{id}/log", s.certLog)
 
 	mux.HandleFunc("POST /api/targets", s.audited("target.create", "target", s.saveTarget))
@@ -112,6 +117,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/{id}/calls", s.targetCalls)
 	mux.HandleFunc("POST /api/test-target", s.testTarget)
 	mux.HandleFunc("POST /api/discover-target", s.discoverTarget)
+	mux.HandleFunc("POST /api/update/apply", s.applyUpdate)
+	mux.HandleFunc("GET /api/update/status", s.updateStatus)
+	mux.HandleFunc("POST /api/logins", s.audited("login.create", "login", s.saveLogin))
+	mux.HandleFunc("PUT /api/logins/{id}", s.audited("login.update", "login", s.saveLogin))
+	mux.HandleFunc("DELETE /api/logins/{id}", s.audited("login.delete", "login", s.deleteLogin))
+	mux.HandleFunc("POST /api/ssh-key", s.audited("target.ssh_key", "", s.sshKey))
 	mux.HandleFunc("POST /api/probe", s.audited("endpoints.check", "", s.probe))
 
 	// No request body is larger than an uploaded certificate with its key, a few hundred KB.
@@ -227,6 +238,10 @@ func normResolver(s string) (string, error) {
 	if net.ParseIP(host) == nil && !domainRe.MatchString(strings.ToLower(host)) {
 		return "", fmt.Errorf("resolver %q: not an IP address or host name", s)
 	}
+	if port == "853" {
+		return "", fmt.Errorf("resolver %q: port 853 is DNS-over-TLS, and these resolvers are asked plain DNS (port 53). "+
+			"Leave the list empty to use this network's DNS: where that cannot give a domain's zone, CertSmith asks over DNS-over-HTTPS by itself", s)
+	}
 	return net.JoinHostPort(host, port), nil
 }
 
@@ -327,6 +342,12 @@ func (s *Server) subjectOf(kind string, r *http.Request) string {
 						name = c.Name
 					}
 				}
+			case "login":
+				for _, l := range db.Logins {
+					if l.ID == id {
+						name = l.Name
+					}
+				}
 			case "target":
 				for _, t := range db.Targets {
 					if t.ID == id {
@@ -373,6 +394,7 @@ func (s *Server) schema(w http.ResponseWriter, r *http.Request) {
 		"alert_types":    notify.Types,   // what the Alerts card lets each channel receive
 		"targets":        plugin.TargetDescriptors(),
 		"allow_commands": plugin.GetOptions().AllowCommands,
+		"login_fields":   targets.LoginFields(),
 		"hostname":       host, // names the "(This server)" target
 	})
 }
@@ -415,6 +437,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 			db.Targets[i].Config = mask(p.Descriptor(), db.Targets[i].Config)
 		}
 	}
+	for i := range db.Logins {
+		db.Logins[i].Config = mask(loginDescriptor(), db.Logins[i].Config)
+	}
+	if db.Logins == nil {
+		db.Logins = []model.Login{}
+	}
 	// Certificate events and administrative actions are separate lists. Administrative events written
 	// by earlier versions (subject "security") are folded into the audit log.
 	var ev []model.Event
@@ -445,6 +473,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"now": time.Now(), "me": userFrom(r), "users": users, "ui_cert": uiCertInfo(), "db": db, "version": s.Version}
 	if s.Updates != nil {
 		out["update"] = s.Updates.Last()
+		out["can_update"] = s.canUpdate()
 	}
 	writeJSON(w, out)
 }
@@ -473,6 +502,7 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "update checks are not available in this build")
 		return
 	}
+	s.useTestBuilds()
 	if last := s.Updates.Last(); !last.CheckedAt.IsZero() && time.Since(last.CheckedAt) < 10*time.Second {
 		writeJSON(w, last)
 		return
@@ -522,6 +552,7 @@ func (s *Server) autoCheckOnce(ctx context.Context) {
 	if disabled || !update.Due(s.Updates.Last(), time.Now()) {
 		return
 	}
+	s.useTestBuilds()
 	before := s.Updates.Last().Latest
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -746,6 +777,11 @@ func (s *Server) saveDNS(w http.ResponseWriter, r *http.Request) {
 		}
 		if idx >= 0 {
 			db.DNSProviders[idx] = in
+			for i := range db.Certificates { // what was found belongs to the provider as it was
+				if db.Certificates[i].DNSID == id {
+					db.Certificates[i].Persist = nil
+				}
+			}
 		} else {
 			in.ID = store.NewID()
 			db.DNSProviders = append(db.DNSProviders, in)
@@ -771,10 +807,13 @@ func (s *Server) normProvider(in *model.DNSProvider, old *model.DNSProvider) err
 // normProviderFor is normProvider with the DNS credentials optional: checking a CA account never
 // touches DNS, so it must not demand credentials that only issuing needs.
 func (s *Server) normProviderFor(in *model.DNSProvider, old *model.DNSProvider, needDNS bool) error {
+	if err := normValidation(in); err != nil {
+		return err
+	}
 	switch in.Authority {
 	case "", model.AuthorityLE:
 		in.Authority, in.CA, in.Directory, in.EABKid, in.EABHMAC, in.Email = "", "", "", "", "", ""
-		if in.Kind == "" && needDNS {
+		if in.Kind == "" && needDNS && !in.UsesPersist() {
 			return fmt.Errorf("choose a DNS provider: Let's Encrypt validates names with DNS-01")
 		}
 		return nil
@@ -814,10 +853,40 @@ func (s *Server) normProviderFor(in *model.DNSProvider, old *model.DNSProvider, 
 	if in.Email = strings.TrimSpace(in.Email); in.Email != "" && !strings.Contains(in.Email, "@") {
 		return fmt.Errorf("%q is not an email address", in.Email)
 	}
-	if needDNS && in.Kind == "" && !acme.PreValidates(in.CA) {
+	if needDNS && in.Kind == "" && !acme.PreValidates(in.CA) && !in.UsesPersist() {
 		return fmt.Errorf("%s checks every name with a DNS challenge, so this provider needs DNS credentials", acme.CALabel(in.CA))
 	}
 	return nil
+}
+
+// normValidation settles how a provider validates names. The end date only means something to
+// dns-persist-01, where it is written into the record, so it is dropped for DNS-01.
+func normValidation(in *model.DNSProvider) error {
+	switch in.Validation {
+	case "", model.ValidationDNS01:
+		in.Validation, in.PersistUntil = "", time.Time{}
+	case model.ValidationPersist:
+		if !in.PersistUntil.IsZero() {
+			in.PersistUntil = in.PersistUntil.UTC().Truncate(time.Second)
+			if !in.PersistUntil.After(time.Now()) {
+				return fmt.Errorf("the end date of the standing record is already in the past")
+			}
+		}
+	default:
+		return fmt.Errorf("unknown validation method")
+	}
+	return nil
+}
+
+// checkPersist looks up, for a certificate on a dns-persist-01 provider, the record each name needs
+// and whether it is in DNS. It asks the CA, so it is something a person starts, not a page load.
+func (s *Server) checkPersist(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Eng.CheckPersist(r.Context(), r.PathValue("id"))
+	if st == nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, st) // a failed look is reported in the state itself, with whatever was found
 }
 
 // checkAccount proves a provider's CA details work, for saved or not-yet-saved values, without
@@ -1141,6 +1210,14 @@ func (s *Server) saveTarget(w http.ResponseWriter, r *http.Request) {
 		}
 		if id != "" && idx < 0 {
 			return fmt.Errorf("not found")
+		}
+		if l := cfg["login"]; l != "" && len(p.Descriptor().SharedLogin) > 0 {
+			if findLogin(db, l) < 0 {
+				return fmt.Errorf("the saved login no longer exists: choose another")
+			}
+			for _, k := range p.Descriptor().SharedLogin { // not used, so not kept
+				cfg[k] = ""
+			}
 		}
 		merged := s.merge(p.Descriptor(), cfg, old)
 		if idx >= 0 {

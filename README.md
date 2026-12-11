@@ -50,9 +50,10 @@ Run the install command again, or use the command shown under **Settings → Sof
 | Area | Capability |
 |---|---|
 | Issuing | ACME with DNS-01 validation. Let's Encrypt, and certificate authorities that use External Account Binding (ZeroSSL, Sectigo, Google Trust Services, or a custom directory). Single-name and wildcard certificates. |
+| Standing record | Experimental: dns-persist-01, for a CA that offers it. One TXT record per domain, published once; issuing and renewing then write nothing to DNS and need no DNS credentials. The record is shown, checked daily and alerted on. See [docs/DNS-PERSIST.md](docs/DNS-PERSIST.md). |
 | Importing | A certificate issued elsewhere (company CA, purchased certificate) is imported from a PKCS#12 file or PEM files, then deployed, monitored and alerted on like any other. It is replaced by uploading a new one and is never renewed by CertSmith. |
 | Renewal | Automatic renewal at a configurable threshold, with expiry and failure alerts by email and webhook. The events sent to each channel are selectable. |
-| Deployment | FortiGate (REST API, including ZTNA server certificates on FortiOS 7.6 and later), FortiManager and FortiAnalyzer (JSON-RPC), Proxmox VE, generic webhook, local files, monitor-only, and CertSmith's own web interface. |
+| Deployment | FortiGate (REST API, including ZTNA server certificates on FortiOS 7.6 and later), FortiManager and FortiAnalyzer (JSON-RPC), FortiADC (certificate groups) and FortiWeb (server policies and SNI) — not yet tested on a real device —, Proxmox VE, Apache, Tomcat, Gunicorn and Hypercorn on Linux servers (over SSH with a sudo account; nothing is installed on them), generic webhook, local files, monitor-only, and CertSmith's own web interface. |
 | Manual import | FortiClient EMS has no API for installing a server certificate. It is monitored (console port 443 and FortiClient port 8013), and the certificate is imported in its console. |
 | Verification | Scheduled and on-demand checks of the certificate each target serves: expected certificate, remaining validity, complete chain. |
 | Visibility | Every API call sent to a device is recorded with the device's response and shown beside the target, with a description of each call a target type can make. |
@@ -115,6 +116,7 @@ An upgrade replaces the program and the unit file only. The listen address, fire
 | `--firewall`, `--no-firewall` | Apply firewall rules on an upgrade, or never modify the firewall. |
 | `--http-redirect`, `--no-http-redirect` | Enable or disable the port 80 redirect. On by default for a new installation that listens on 443. |
 | `--no-auto-updates` | Do not enable unattended security updates. |
+| `--no-seal-key` | Keep the master key as a file in the data directory instead of sealing it with `systemd-creds`. |
 | `--harden` | Install a kernel network hardening file, `/etc/sysctl.d/90-certsmith-hardening.conf`. Opt-in: reverse-path filtering can affect hosts with asymmetric routing. |
 | `--binary PATH` | Install a specific program file instead of the one in the archive. A bare path argument has the same effect. |
 | `--uninstall` | Stop and remove the service. Data in `/var/lib/certsmith` is kept. |
@@ -169,17 +171,17 @@ This sets a new random password for the user and prints it. `-user NAME` selects
 
 ## Data and backup
 
-All state is in `/var/lib/certsmith`. Back up the whole directory and store the backup securely: it contains private keys. `master.key` decrypts every stored credential and cannot be recovered if lost.
+All state is in `/var/lib/certsmith`. Back up the whole directory and store the backup securely: it contains private keys. The master key decrypts every stored credential and private key and cannot be recovered if lost: keep the recovery key (`/root/certsmith-recovery-key.txt`, written once by the installer) somewhere safe, apart from the backups.
 
 ## Security
 
-- Stored credentials are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is kept beside the data (or in `CERTSMITH_MASTER_KEY`). It protects a copy of the database, not a compromised host.
+- Stored credentials and every private key (certificate keys, ACME account keys, the built-in test CA) are encrypted with AES-256-GCM. The key is generated on first start, is unique to each installation, and is sealed by `systemd-creds` (to the TPM where the machine has one), not kept with the data; a recovery key is written once to `/root/certsmith-recovery-key.txt`. A copy of the data directory alone opens nothing. It does not protect a compromised host.
 - There are no default credentials. Passwords are stored as bcrypt hashes. Failed sign-ins are rate-limited per address and per user.
 - Sessions use a signed, HttpOnly, SameSite=Strict cookie, expire after 12 hours, and end at sign-out and on a password change. State-changing requests require a custom header. Downloading a private key and changing users or passwords require the signed-in user's own password again.
 - The web interface sends a restrictive Content-Security-Policy and renders all data as text. The daemon runs unprivileged under a sandboxed systemd unit.
-- Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted and never returned to the browser; the PKCS#12 password is not kept.
+- Certificates, private keys, tokens and request bodies are never written to the API call log. An imported private key is stored encrypted, like every other, and never returned to the browser; the PKCS#12 password is not kept.
 - Device API accounts should be restricted to the CertSmith server's address (for example Trusted Hosts on a FortiGate). Update that restriction before changing the server's address.
-- The only outbound request other than to a certificate authority, DNS provider or managed device is the daily release check: one request to `api.github.com`, carrying nothing that identifies the installation. It can be switched off in Settings.
+- The only outbound request other than to a certificate authority, DNS provider or managed device is the daily release check: one request to `api.github.com`, carrying nothing that identifies the installation. It can be switched off in Settings. On a network whose DNS cannot give a domain's zone (it answers for the domain itself), DNS questions for that issuance go over DNS-over-HTTPS to `cloudflare-dns.com` (then `dns.google`). The same applies to DNS resolvers set in Settings that cannot give the zone.
 - Until the first administrator exists, anyone who can reach the web interface can create it. Complete the setup wizard first and restrict the address with `--allow-from`. All users are administrators; there are no roles.
 - Report a suspected vulnerability through GitHub private vulnerability reporting. See [SECURITY.md](SECURITY.md).
 - Licences of bundled third-party software: [THIRD_PARTY_NOTICES.txt](internal/web/static/THIRD_PARTY_NOTICES.txt).
@@ -212,7 +214,7 @@ go run ./cmd/certsmith -data ./data -listen 127.0.0.1:8443
 | `internal/store`, `internal/secret`, `internal/model` | Persistence, encryption of stored secrets and data types. |
 | `internal/update` | The release check. |
 | `deploy/` | systemd unit and the installer packaged with each release. |
-| `docs/` | [Reference](docs/REFERENCE.md), [dependency policy](docs/DEPENDENCIES.md), [release procedure](docs/RELEASING.md), and plans for the [installer and appliance](docs/APPLIANCE.md), [target plugins](docs/PLUGINS.md) and [DNS-PERSIST-01](docs/DNS-PERSIST.md). |
+| `docs/` | [Reference](docs/REFERENCE.md), [dependency policy](docs/DEPENDENCIES.md), [release procedure](docs/RELEASING.md), plans for the [installer and appliance](docs/APPLIANCE.md) and [target plugins](docs/PLUGINS.md), and the [DNS-PERSIST-01](docs/DNS-PERSIST.md) design and test notes. |
 | `scripts/` | Repository checks, installer tests, dependency updates and the third-party notices generator. |
 
 ## Status

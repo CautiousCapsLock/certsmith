@@ -57,6 +57,7 @@ upgrade. Options accept either `--option value` or `--option=value`.
 | `--http-redirect` | New install on 443: on. Upgrade: unchanged. | Listen on `0.0.0.0:80` and redirect to HTTPS. Not applied when the interface is plain HTTP (`-no-tls`). |
 | `--no-http-redirect` | | Do not listen on port 80. Removes an existing redirect. |
 | `--no-auto-updates` | | Do not install or enable `unattended-upgrades` (new install only). An existing configuration is never changed. |
+| `--no-seal-key` | | Keep the master key as `master.key` in the data directory instead of sealing it with `systemd-creds`. A key already sealed is left sealed. |
 | `--harden` | off | Install `/etc/sysctl.d/90-certsmith-hardening.conf` and apply it. Opt-in because reverse-path filtering can break asymmetric routing. |
 | `--binary PATH` | `./certsmith-linux-<arch>` | Program file to install. A bare path argument is treated the same way. |
 | `--uninstall` | | Stop and remove the service, program, unit file, settings file and the firewall rules this installer added. Data is kept. |

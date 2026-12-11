@@ -16,6 +16,13 @@ ROOT="${CERTSMITH_ROOT:-}"
 DATA_DIR=/var/lib/certsmith
 BIN_PATH="$ROOT/usr/local/bin/certsmith"
 UNIT_PATH="$ROOT/etc/systemd/system/certsmith.service"
+UPD_UNITS="$ROOT/etc/systemd/system"   # certsmith-update.path and .service
+# the master key, sealed by systemd-creds instead of lying in the data directory
+CRED_NAME=certsmith-master-key
+CRED_PATH="$ROOT/etc/credstore.encrypted/$CRED_NAME"
+DROPIN="$ROOT/etc/systemd/system/certsmith.service.d/master-key.conf"
+KEY_FILE="$ROOT$DATA_DIR/master.key"
+RECOVERY="$ROOT/root/certsmith-recovery-key.txt"
 CONF_DIR="$ROOT/etc/certsmith"
 ENV_PATH="$CONF_DIR/certsmith.env"
 FW_RECORD="$CONF_DIR/firewall.rules"
@@ -44,6 +51,9 @@ Usage: sh install.sh [options]
   --firewall             apply firewall rules on an upgrade too.
   --no-firewall          never touch the firewall.
   --no-auto-updates      do not enable unattended security updates (new installs).
+  --no-seal-key          keep the master key as a file in the data directory instead of
+                         sealing it with systemd-creds (tied to this machine's TPM if it
+                         has one). An existing sealed key is left sealed.
   --harden               also install the kernel network hardening file
                          (/etc/sysctl.d/90-certsmith-hardening.conf). Off by default
                          because reverse-path filtering can affect multi-homed hosts.
@@ -56,7 +66,7 @@ EOF
 }
 
 # ---- options ---------------------------------------------------------------
-LISTEN=""; ALLOW=""; DO_FW=auto; DO_UPD=yes; HARDEN=0; HTTP_REDIR=auto
+SEAL=yes; LISTEN=""; ALLOW=""; DO_FW=auto; DO_UPD=yes; HARDEN=0; HTTP_REDIR=auto
 BIN=""; UNINSTALL=0; PURGE=0; YES=0
 
 need_value() { [ $# -ge 2 ] || die "$1 needs a value"; }
@@ -74,6 +84,7 @@ while [ $# -gt 0 ]; do
     --http-redirect)    HTTP_REDIR=yes; shift ;;
     --no-http-redirect) HTTP_REDIR=no; shift ;;
     --no-auto-updates)  DO_UPD=no; shift ;;
+    --no-seal-key)      SEAL=no; shift ;;
     --harden)           HARDEN=1; shift ;;
     --uninstall)        UNINSTALL=1; shift ;;
     --purge)            PURGE=1; shift ;;
@@ -119,8 +130,22 @@ OWN="-o root -g root"; [ -z "$ROOT" ] || OWN=""
 # ---- uninstall -----------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
   say "Stopping and removing CertSmith..."
-  systemctl disable --now certsmith.service >/dev/null 2>&1 || true
+  systemctl disable --now certsmith-update.path certsmith.service >/dev/null 2>&1 || true
+  rm -f "$UPD_UNITS/certsmith-update.path" "$UPD_UNITS/certsmith-update.service"
   rm -f "$UNIT_PATH" "$UNIT_PATH.prev" "$BIN_PATH" "$BIN_PATH.prev" "$BIN_PATH.new"
+  # the data stays, so its key does too: a sealed key goes back beside it, as a file, before the seal goes
+  if [ -f "$CRED_PATH" ] && [ "$PURGE" -ne 1 ]; then
+    if _k=$(systemd-creds decrypt --name="$CRED_NAME" "$CRED_PATH" - 2>/dev/null) && [ ${#_k} -eq 64 ]; then
+      ( umask 077; printf '%s\n' "$_k" > "$KEY_FILE" )
+      [ -n "$ROOT" ] || chown certsmith:certsmith "$KEY_FILE" 2>/dev/null || true
+      rm -f "$CRED_PATH" "$DROPIN"; rmdir "${DROPIN%/*}" 2>/dev/null || true
+      say "The master key is back in $KEY_FILE, with the data."
+    else
+      warn "the sealed master key could not be opened, so it was left in $CRED_PATH: the data needs it"
+    fi
+  elif [ "$PURGE" -eq 1 ]; then
+    rm -f "$CRED_PATH" "$DROPIN"; rmdir "${DROPIN%/*}" 2>/dev/null || true
+  fi
   systemctl daemon-reload >/dev/null 2>&1 || true
   if [ -f "$FW_RECORD" ] && have ufw; then
     while IFS= read -r _spec; do
@@ -292,6 +317,13 @@ if [ "$HAD_ENV" -eq 0 ] || [ "$LISTEN" != "$CUR_LISTEN" ] || [ "$CUR_ARGS" != "$
   mv -f "$ENV_PATH.new" "$ENV_PATH"
 fi
 
+# a new installation gets its master key here, so that it can be sealed straight away (below)
+if [ "$FRESH" -eq 1 ] && [ "$SEAL" = yes ] && [ ! -f "$KEY_FILE" ] && [ ! -f "$CRED_PATH" ] && have systemd-creds; then
+  mkdir -p "$ROOT$DATA_DIR" && chmod 700 "$ROOT$DATA_DIR"
+  ( umask 077; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$KEY_FILE"; echo >> "$KEY_FILE" )
+  [ -n "$ROOT" ] || chown -R certsmith:certsmith "$ROOT$DATA_DIR"
+fi
+
 systemctl daemon-reload
 systemctl enable certsmith.service >/dev/null 2>&1 || true
 systemctl restart certsmith.service
@@ -323,6 +355,74 @@ if ! wait_listening "$PORT"; then
   die "install failed"
 fi
 rm -f "$BIN_PATH.prev" "$UNIT_PATH.prev" "$ENV_PATH.prev"
+
+# Updating from the web interface. Only once the new program runs: an older one has no updater.
+if [ -f ./certsmith-update.path ] && [ -f ./certsmith-update.service ]; then
+  # shellcheck disable=SC2086
+  install -m 0644 $OWN ./certsmith-update.service "$UPD_UNITS/certsmith-update.service"
+  # shellcheck disable=SC2086
+  install -m 0644 $OWN ./certsmith-update.path "$UPD_UNITS/certsmith-update.path"
+  systemctl daemon-reload
+  systemctl enable --now certsmith-update.path >/dev/null 2>&1 || warn "updating from the web interface could not be switched on"
+fi
+
+# ---- the master key, sealed --------------------------------------------------------------
+# The key that opens every stored credential and private key leaves the data directory: systemd-creds seals it
+# (to this machine's TPM when it has one, otherwise to the host's own credential key) and hands it to the
+# service alone at start. A copy of the data directory, or a backup of it, is then useless on its own. The key
+# file is removed only once CertSmith has started from the sealed copy; anything less leaves it as it was.
+seal_master_key() {
+  [ "$SEAL" = yes ] || return 0
+  [ -f "$KEY_FILE" ] || return 0                     # sealed already, or a new install that has not started
+  [ ! -f "$CRED_PATH" ] || return 0
+  if [ -f "$ENV_PATH" ] && grep -q '^CERTSMITH_MASTER_KEY=' "$ENV_PATH"; then return 0; fi
+  if ! have systemd-creds; then
+    say "note: systemd-creds is not available, so the master key stays in $KEY_FILE"
+    return 0
+  fi
+  _key=$(tr -d ' \n\r' < "$KEY_FILE")
+  case "$_key" in *[!0-9a-f]*|'') warn "the master key file is not as expected; it was left as it is"; return 0 ;; esac
+  [ ${#_key} -eq 64 ] || { warn "the master key file is not as expected; it was left as it is"; return 0; }
+  mkdir -p "${CRED_PATH%/*}" && chmod 700 "${CRED_PATH%/*}"
+  if ! printf '%s' "$_key" | systemd-creds encrypt --name="$CRED_NAME" - "$CRED_PATH.new" >/dev/null 2>&1; then
+    rm -f "$CRED_PATH.new"; warn "the master key could not be sealed; it stays in $KEY_FILE"; return 0
+  fi
+  if [ "$(systemd-creds decrypt --name="$CRED_NAME" "$CRED_PATH.new" - 2>/dev/null)" != "$_key" ]; then
+    rm -f "$CRED_PATH.new"; warn "the sealed master key did not open to the same key; it stays in $KEY_FILE"; return 0
+  fi
+  mv -f "$CRED_PATH.new" "$CRED_PATH"; chmod 600 "$CRED_PATH"
+  mkdir -p "${DROPIN%/*}"
+  printf '# Written by install.sh: the master key, sealed by systemd-creds\n[Service]\nLoadCredentialEncrypted=%s:/etc/credstore.encrypted/%s\n' "$CRED_NAME" "$CRED_NAME" > "$DROPIN"
+  # start without the file: if the service does not come up from the sealed key, everything goes back
+  mv -f "$KEY_FILE" "$KEY_FILE.sealing"
+  systemctl daemon-reload
+  systemctl restart certsmith.service
+  if ! wait_listening "$PORT"; then
+    warn "CertSmith did not start with the sealed master key; it stays in $KEY_FILE"
+    mv -f "$KEY_FILE.sealing" "$KEY_FILE"
+    rm -f "$DROPIN" "$CRED_PATH"; rmdir "${DROPIN%/*}" 2>/dev/null || true
+    systemctl daemon-reload; systemctl restart certsmith.service || true
+    return 0
+  fi
+  # the recovery key: the only copy that opens the data on another machine
+  mkdir -p "${RECOVERY%/*}"
+  ( umask 077
+    {
+      echo "CertSmith recovery key for $(hostname 2>/dev/null || echo this server), written $(date -u +%Y-%m-%dT%H:%MZ)"
+      echo
+      echo "  $_key"
+      echo
+      echo "It opens every stored credential and private key in $DATA_DIR. On this machine the key is sealed"
+      echo "in $CRED_PATH and you do not need this file. To restore a backup elsewhere, put the key above in"
+      echo "$DATA_DIR/master.key (owner certsmith, mode 0600) before CertSmith first starts there."
+      echo
+      echo "Move this file somewhere safe and offline, such as a password manager, then delete it from here."
+    } > "$RECOVERY" )
+  rm -f "$KEY_FILE.sealing"
+  say "The master key is sealed by systemd-creds and no longer in $DATA_DIR."
+  say "Recovery key: $RECOVERY (move it somewhere safe, then delete it here)."
+}
+seal_master_key
 
 # ---- host configuration: new installs only, or when asked ------------------------------
 ssh_ports() {

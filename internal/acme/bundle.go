@@ -70,15 +70,17 @@ func Save(dataDir, id string, b *plugin.Bundle) error {
 		"cert.pem":      b.CertPEM,
 		"chain.pem":     b.ChainPEM,
 		"fullchain.pem": b.FullChain,
-		"key.pem":       b.KeyPEM,
 	}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name+".tmp"), data, 0o600); err != nil {
 			return err
 		}
 	}
-	// fullchain last: a reader that sees the new fullchain also sees the new key.
-	for _, name := range []string{"cert.pem", "chain.pem", "key.pem", "fullchain.pem"} {
+	// the key first, sealed: a reader that sees the new fullchain (written last) also sees the new key
+	if err := writeKey(filepath.Join(dir, "key.pem"), b.KeyPEM); err != nil {
+		return err
+	}
+	for _, name := range []string{"cert.pem", "chain.pem", "fullchain.pem"} {
 		if err := os.Rename(filepath.Join(dir, name+".tmp"), filepath.Join(dir, name)); err != nil {
 			return err
 		}
@@ -92,7 +94,7 @@ func Load(dataDir, id, name string, domains []string) (*plugin.Bundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := os.ReadFile(filepath.Join(dir, "key.pem"))
+	key, err := readKey(filepath.Join(dir, "key.pem"))
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-acme/lego/v5/challenge/dns01"
 
+	"github.com/CautiousCapsLock/certsmith/internal/acme"
 	"github.com/CautiousCapsLock/certsmith/internal/model"
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
 )
@@ -155,11 +156,12 @@ func (e *Engine) TestDNS(ctx context.Context, kind string, cfg map[string]string
 	}()
 	add(true, "Provider created TXT %s = %s (took %s)", strings.TrimSuffix(fqdn, "."), info.Value, time.Since(start).Round(100*time.Millisecond))
 
-	zone, err := dns01.DefaultClient().FindZoneByFqdn(ctx, fqdn)
+	zone, via, err := acme.FindZone(ctx, e.St.Snapshot().Settings.DNSResolvers, fqdn)
 	if err != nil {
 		add(false, "Could not work out which zone serves %s: %v", strings.TrimSuffix(fqdn, "."), err)
 		return append(steps, cleanup()), nil
 	}
+	note("The zone is %s, found through %s.", strings.TrimSuffix(zone, "."), via)
 	nss, err := net.LookupNS(strings.TrimSuffix(zone, "."))
 	if err != nil || len(nss) == 0 {
 		add(false, "Could not look up the nameservers of %s: %v", strings.TrimSuffix(zone, "."), err)

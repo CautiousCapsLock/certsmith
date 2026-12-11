@@ -90,6 +90,8 @@ type Descriptor struct {
 	AutoVerify     bool   `json:"auto_verify,omitempty"`
 	AutoVerifyWhen string `json:"auto_verify_when,omitempty"`
 	AutoVerifyPort string `json:"auto_verify_port,omitempty"`
+	// SharedLogin are the fields that a saved login fills in when the "login" setting names one.
+	SharedLogin []string `json:"shared_login,omitempty"`
 }
 
 func (d Descriptor) SecretKeys() map[string]bool {

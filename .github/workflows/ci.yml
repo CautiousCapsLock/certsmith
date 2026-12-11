@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -57,6 +57,43 @@ jobs:
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o /dev/null ./cmd/certsmith
           done
+
+  # The Linux target against the real thing: sshd, sudo that asks for a password, Apache and Tomcat.
+  # Two releases, because they have different sudos: the classic one, and sudo-rs.
+  linux-target:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Server with Apache and Tomcat
+        run: sh scripts/linux-target-server.sh
+      # The pages, in a real browser, against this server: from the saved login to the deployed certificate.
+      - name: In a browser
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go build -o /tmp/certsmith ./cmd/certsmith
+          npm install --silent --no-save --prefix /tmp/pw playwright-core@1.55.0
+          NODE_PATH=/tmp/pw/node_modules node scripts/ui-test.js /tmp/certsmith
+      - name: Find, deploy, roll back
+        run: go test -count=1 -v -run TestRealLinuxServer ./internal/targets
+        env:
+          LINUX_TARGET_TEST: "1"
+
+  # A signed update through systemd, from the page's API: a good one, a tampered one, and one that does not start.
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: sh scripts/update-test.sh
 
   # Separate job so a newly published advisory is visible without blocking unrelated work.
   vulncheck:

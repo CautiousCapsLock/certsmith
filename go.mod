@@ -1,11 +1,12 @@
 module github.com/CautiousCapsLock/certsmith
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-acme/lego/v5 v5.8.2
 	github.com/miekg/dns v1.1.74
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	software.sslmate.com/src/go-pkcs12 v0.7.4
 )
 
@@ -199,7 +200,6 @@ require (
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20261009195045-ca0d7ba23607 // indirect
-	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

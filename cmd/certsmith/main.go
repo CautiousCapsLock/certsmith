@@ -13,6 +13,7 @@
 //	                                   give a user a new random password (stop the service first)
 //	certsmith reset-admin -data DIR -wipe
 //	                                   remove all users so the setup wizard runs again
+//	certsmith apply-update -data DIR   carry out an update asked for in the web interface (run by systemd, as root)
 package main
 
 import (
@@ -27,9 +28,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
+	"github.com/CautiousCapsLock/certsmith/internal/acme"
 	"github.com/CautiousCapsLock/certsmith/internal/engine"
 	"github.com/CautiousCapsLock/certsmith/internal/model"
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
@@ -45,9 +48,16 @@ import (
 
 var version = "dev"
 
+// updateBase is where updates are downloaded from. Only the update test builds with another.
+var updateBase = "https://github.com"
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "reset-admin" {
 		resetAdmin(os.Args[2:])
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "apply-update" {
+		applyUpdate(os.Args[2:])
 		return
 	}
 
@@ -96,6 +106,28 @@ func resetAdmin(args []string) {
 	fmt.Printf("new password for %s: %s\n(sign in and change it under Settings)\n", name, pw)
 }
 
+func applyUpdate(args []string) {
+	fs := flag.NewFlagSet("apply-update", flag.ExitOnError)
+	data := fs.String("data", "./data", "data directory")
+	_ = fs.Parse(args)
+	die := func(err error) {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "apply-update:", err)
+			os.Exit(1)
+		}
+	}
+	if os.Geteuid() != 0 {
+		die(errors.New("this is run by systemd, as root"))
+	}
+	key, err := update.ReleaseKey()
+	die(err)
+	a := &update.Applier{DataDir: *data, Status: update.StatusFile, Backups: update.BackupDir, Base: updateBase, Arch: runtime.GOARCH,
+		Repo: update.New(os.Getenv("CERTSMITH_REPO"), version).Repo, Current: version, Key: key, Client: &http.Client{Timeout: 10 * time.Minute}, Out: os.Stderr}
+	ctx, cancel := context.WithTimeout(context.Background(), 13*time.Minute)
+	defer cancel()
+	die(a.Apply(ctx))
+}
+
 func run(log *slog.Logger, data, listen, tlsDir string, noTLS bool, redirect string) error {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
@@ -103,6 +135,14 @@ func run(log *slog.Logger, data, listen, tlsDir string, noTLS bool, redirect str
 	box, err := secret.Open(data)
 	if err != nil {
 		return err
+	}
+	// every private key is kept sealed with the master key; keys written in clear by an earlier version are
+	// sealed now
+	acme.UseSealer(box)
+	if n, err := acme.SealKeys(data); err != nil {
+		return fmt.Errorf("seal private keys: %w", err)
+	} else if n > 0 {
+		log.Info("private keys sealed with the master key", "count", n)
 	}
 	st, err := store.Open(data)
 	if err != nil {
@@ -138,6 +178,10 @@ func run(log *slog.Logger, data, listen, tlsDir string, noTLS bool, redirect str
 		checker.APIBase = api
 	}
 	ws.SetUpdates(version, checker)
+	// Updating from the page needs the units the installer sets up, and a build that knows the release key.
+	if _, kerr := update.ReleaseKey(); kerr == nil && data == "/var/lib/certsmith" {
+		ws.UpdaterUnit = update.PathUnit
+	}
 	go ws.AutoCheckUpdates(ctx)
 	go ws.AutoRenewUICert(ctx) // does nothing when the page is served without TLS
 	// Request contexts derive from baseCtx, which is cancelled when shutdown starts, so a

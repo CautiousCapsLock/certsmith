@@ -57,13 +57,32 @@ they matter for your deployment.
 - **First visitor.** Until the first user exists, anyone who can reach the web interface can create it. Finish the
   setup wizard straight away, and restrict the address with `--allow-from` or a firewall.
 - **One role.** Every user is an administrator, and can manage users, credentials and targets.
-- **The key beside the lock.** Stored credentials are encrypted with a key kept in the data directory (or in
-  `CERTSMITH_MASTER_KEY`). That protects a copy of `db.json`; it does not protect a host an attacker already controls.
-  Treat the whole data directory, and its backups, as secret.
+- **The master key.** Stored credentials and private keys are encrypted with one master key. The installer seals it
+  with `systemd-creds`: to the machine's TPM where it has one (a Proxmox VM can be given one), otherwise to the host's
+  own credential key in `/var/lib/systemd/credential.secret`. systemd opens it for the service alone at start; it is
+  not in the data directory. A copy of the data directory, or a backup of it, is therefore useless on its own. A
+  backup of the whole machine (a container or VM image) carries the host key and, without a TPM, the means to open
+  it: treat those as secret. The installer writes a recovery key to `/root/certsmith-recovery-key.txt` once; move it
+  somewhere safe and delete it there. `--no-seal-key` keeps the key as a file. None of this protects a host an
+  attacker already controls as root: the key has to be opened for CertSmith to work.
 - **Sign-in throttle.** Failed sign-ins are counted in memory per address and per account, 8 in 10 minutes, and
   a restart clears them. Behind a reverse proxy, list the proxy under Settings, Trusted proxies; otherwise every
   client shares one address and the throttle is shared too. Anyone can lock an account for ten minutes by failing.
 - **Outbound connections.** CertSmith connects to the addresses an administrator configures (devices, certificate
   authorities, DNS providers, the alert webhook) and, once a day, to `api.github.com` to look for a newer release.
+  When the network's DNS cannot give a domain's zone (it answers for the domain itself, as a router whose local
+  domain is the real one does), it asks over DNS-over-HTTPS at `cloudflare-dns.com`, then `dns.google`, for that
+  issuance only. DNS resolvers set in Settings are used when they give the zone, and the same fallback applies when
+  they do not.
+- **Updating from the page.** The service cannot replace itself. It leaves a request that holds a version number, and
+  `certsmith-update.service` carries it out as root: it accepts only a newer version, from this repository, whose
+  `SHA256SUMS` is signed with the key compiled into the installed program. The private key is a secret of the GitHub
+  repository, so whoever controls that repository can sign a release. The signature protects against a release host or
+  a connection that has been tampered with, and against a compromised service, not against that. To do without it:
+  `systemctl disable --now certsmith-update.path` (installing a release by command switches it on again).
+- **Linux servers.** A Linux target stores a login and, usually, a sudo password. Whoever controls CertSmith can do on
+  that server whatever the account's sudo allows, which with full sudo is everything. The target dialog can show sudo
+  rules limited to the exact commands and files a deployment needs. Commands are fixed and their arguments checked;
+  there is no field for a command of your own.
 - **Commands.** The local-files target can run a command after writing the files, only when the service is
   started with `CERTSMITH_ALLOW_COMMANDS=1`. The command runs as the service account, inside the service's sandbox.
