@@ -178,8 +178,36 @@ func (s *sshHost) plain(ctx context.Context, stdin []byte, argv ...string) ([]by
 	return s.run(ctx, argv[0], argv, cmdline(argv), false, stdin)
 }
 
+// asOwner turns a run as "#uid:gid", an owner the host has no account for (a container's user, in a folder
+// mounted from the host), into a run as root through setpriv: sudo refuses to run as an id with no account
+// unless it is set up to, and runuser takes names only.
+func asOwner(runAs string, argv []string) (string, []string) {
+	id, ok := strings.CutPrefix(runAs, "#")
+	if !ok {
+		return runAs, argv
+	}
+	uid, gid, _ := strings.Cut(id, ":")
+	if gid == "" {
+		gid = uid
+	}
+	return "", append([]string{"setpriv", "--reuid=" + uid, "--regid=" + gid, "--clear-groups", "--"}, argv...)
+}
+
+// asRule is a sudo rule's "(account) command" for a command run as runAs.
+func asRule(runAs, cmd string) string {
+	if strings.HasPrefix(runAs, "#") {
+		_, argv := asOwner(runAs, nil)
+		return "(root) " + strings.Join(argv, " ") + " " + cmd
+	}
+	if runAs == "" {
+		runAs = "root"
+	}
+	return "(" + runAs + ") " + cmd
+}
+
 // priv runs a command as runAs ("" for root) through sudo.
 func (s *sshHost) priv(ctx context.Context, runAs string, stdin []byte, argv ...string) ([]byte, error) {
+	runAs, argv = asOwner(runAs, argv)
 	var pre []string
 	switch s.sudo {
 	case "root":

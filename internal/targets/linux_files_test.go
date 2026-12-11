@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -217,5 +218,64 @@ func TestLinuxFilesThatAreNotThereYetAreCreated(t *testing.T) {
 	f.choose(cfg, x)
 	if _, err := (linuxTarget{}).Deploy(context.Background(), cfg, b); err == nil || !strings.Contains(err.Error(), "does not exist, nor does its folder") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestLinuxFilesOfAnOwnerTheHostDoesNotKnowAreWrittenAsThatOwner(t *testing.T) {
+	f, cfg := newFakeLinux(t)
+	b, _ := realisticBundle(t)
+	// every file and folder of the test belongs to uid 10001, which the host has no account for (a container's
+	// user); setpriv, which sudo runs as root, takes the owner's ids
+	inner, err := exec.LookPath("stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, serr := os.Stat(f.dir + "/bin/stat"); serr == nil {
+		_ = os.Rename(f.dir+"/bin/stat", f.dir+"/bin/stat0")
+		inner = f.dir + "/bin/stat0"
+	}
+	f.file("bin/stat", "#!/bin/sh\n[ \"$2\" != %g ] || { echo 10001; exit; }\n"+"o=$("+inner+" \"$@\") || exit\necho \"$o\" | sed \"s#/$(id -u)/[^/]*\\$#/10001/UNKNOWN#\"\n", 0o755)
+	f.file("bin/setpriv", "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../setpriv\"\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n", 0o755)
+
+	dir := f.dir + "/srv/app/certs"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.file("srv/app/certs/tls.crt", "old", 0o644) // there, and the key is not yet
+	x := binding{ID: "m", Type: "files", Manual: true, Unit: "app", Where: "Files app", Cert: dir + "/tls.crt", Key: dir + "/tls.key"}
+	f.choose(cfg, x)
+	if _, err := (linuxTarget{}).Deploy(context.Background(), cfg, b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.read("srv/app/certs/tls.crt"), string(b.CertPEM[:60])) || !strings.Contains(f.read("srv/app/certs/tls.key"), string(b.KeyPEM[:40])) {
+		t.Fatal("the files do not hold the certificate")
+	}
+	ran := f.read("setpriv")
+	for _, want := range []string{"--reuid=10001 --regid=10001 --clear-groups -- tee -- " + x.Cert, "--reuid=10001 --regid=10001 --clear-groups -- install -m 600 /dev/null " + x.Key} {
+		if !strings.Contains(ran, want) {
+			t.Errorf("not run through setpriv: %q in\n%s", want, ran)
+		}
+	}
+	if strings.Contains(f.sent(), "#10001") {
+		t.Errorf("sudo was asked to run as a numeric id: %s", f.sent())
+	}
+
+	got, err := (linuxTarget{}).Discover(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules string
+	for _, r := range got.(*linuxFound).Rows {
+		if r.Value != nil && r.Value.Manual {
+			if r.Why != "" {
+				t.Fatalf("refused: %s", r.Why)
+			}
+			rules = strings.Join(r.Rules, "\n")
+		}
+	}
+	for _, want := range []string{"(root) NOPASSWD: " + f.dir + "/bin/setpriv --reuid=10001 --regid=10001 --clear-groups -- tee -- " + x.Cert, "/bin/stat -c %g -- " + x.Cert} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("no rule %q in\n%s", want, rules)
+		}
 	}
 }

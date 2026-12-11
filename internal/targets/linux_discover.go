@@ -44,7 +44,7 @@ const findScript = `PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
 [ -r /etc/os-release ] && (. /etc/os-release; printf 'os\t%s\n' "$PRETTY_NAME")
 command -v systemctl >/dev/null 2>&1 && echo systemd
 command -v openssl >/dev/null 2>&1 && echo openssl
-for c in stat cat tee install rm systemctl docker apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
+for c in stat cat tee install rm setpriv systemctl docker apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
 for u in apache2 httpd; do systemctl is-active --quiet $u 2>/dev/null && printf 'apache\t%s\n' $u; done
 for c in apache2ctl apachectl httpd; do command -v $c >/dev/null 2>&1 && printf 'ctl\t%s\n' $c; done
 for d in /etc/apache2/ports.conf /etc/apache2/sites-enabled /etc/apache2/conf-enabled /etc/apache2/vhosts.d /etc/apache2/conf.d /etc/httpd/conf /etc/httpd/conf.d; do [ -e $d ] && printf 'conf\t%s\n' $d; done
@@ -278,15 +278,18 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 			set(err.Error())
 			continue
 		}
-		run := "root"
-		if as != "" {
-			run = as
+		r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real), " "), "(root) cat -- "+real, asRule(as, "tee -- "+real))
+		if strings.HasPrefix(as, "#") {
+			where := real
+			if create {
+				where = path.Dir(real)
+			}
+			r.Rules = append(r.Rules, "(root) stat -c %g -- "+where)
 		}
-		r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real), " "), "(root) cat -- "+real, "("+run+") tee -- "+real)
 		if create {
 			r.Create = append(r.Create, real)
 			r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real)[1:], " "),
-				"("+run+") install -m "+newMode(b, *p)+" /dev/null "+real, "("+run+") rm -f -- "+real)
+				asRule(as, "install -m "+newMode(b, *p)+" /dev/null "+real), asRule(as, "rm -f -- "+real))
 		}
 	}
 	if b.ServerXML != "" {

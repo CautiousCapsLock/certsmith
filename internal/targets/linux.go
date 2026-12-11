@@ -342,14 +342,33 @@ func (s *sshHost) writerOf(ctx context.Context, p string) (as string, create boo
 			return "", false, fmt.Errorf("%s: %w", p, perr)
 		}
 		as, err := creator(p, dirs)
+		if err == nil {
+			as, err = s.withGroup(ctx, as, up[1])
+		}
 		return as, true, err
 	}
 	st, err := parseStats(out, len(up))
 	if err != nil {
 		return "", false, fmt.Errorf("%s: %w", p, err)
 	}
-	as, err = writer(p, st)
+	if as, err = writer(p, st); err == nil {
+		as, err = s.withGroup(ctx, as, p)
+	}
 	return as, false, err
+}
+
+// withGroup adds the group of p to a numeric owner ("#uid" becomes "#uid:gid"), so that a file is written, and
+// created, with the owner and group the container's user has.
+func (s *sshHost) withGroup(ctx context.Context, as, p string) (string, error) {
+	if !strings.HasPrefix(as, "#") {
+		return as, nil
+	}
+	out, err := s.priv(ctx, "", nil, "stat", "-c", "%g", "--", p)
+	g := strings.TrimSpace(string(out))
+	if _, aerr := strconv.Atoi(g); err != nil || aerr != nil {
+		return "", fmt.Errorf("the group of %s could not be read: %v", p, err)
+	}
+	return as + ":" + g, nil
 }
 
 // creator is writer for a file that does not exist yet: it is treated as a file of its folder's owner.
