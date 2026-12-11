@@ -323,17 +323,57 @@ func writer(p string, st []fileStat) (string, error) {
 	return "", fmt.Errorf("the owner of %s cannot be used", p)
 }
 
-func (s *sshHost) writerOf(ctx context.Context, p string) (string, error) {
+// writerOf says as whom a file is written, and whether it has to be created first: a file that is not there yet,
+// in a folder that is (a service that reads its certificate only once one is put there). A new file is written as
+// the folder's owner, under the same rule as a file of that owner.
+func (s *sshHost) writerOf(ctx context.Context, p string) (as string, create bool, err error) {
 	up := ancestors(p)
 	out, err := s.priv(ctx, "", nil, statArgs(up)...)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", p, err)
+		if !strings.Contains(err.Error(), "No such file or directory") {
+			return "", false, fmt.Errorf("%s: %w", p, err)
+		}
+		dout, derr := s.priv(ctx, "", nil, statArgs(up[1:])...)
+		if derr != nil {
+			return "", false, fmt.Errorf("%s does not exist, nor does its folder %s", p, up[1])
+		}
+		dirs, perr := parseStats(dout, len(up)-1)
+		if perr != nil {
+			return "", false, fmt.Errorf("%s: %w", p, perr)
+		}
+		as, err := creator(p, dirs)
+		return as, true, err
 	}
 	st, err := parseStats(out, len(up))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", p, err)
+		return "", false, fmt.Errorf("%s: %w", p, err)
 	}
-	return writer(p, st)
+	as, err = writer(p, st)
+	return as, false, err
+}
+
+// creator is writer for a file that does not exist yet: it is treated as a file of its folder's owner.
+func creator(p string, dirs []fileStat) (string, error) {
+	if !dirs[0].isDir() {
+		return "", fmt.Errorf("%s cannot be created: %s is not a folder", p, ancestors(p)[1])
+	}
+	return writer(p, append([]fileStat{{mode: 0o100600, uid: dirs[0].uid, owner: dirs[0].owner}}, dirs...))
+}
+
+// newMode is the mode a created file gets: a private key, or a keystore that holds one, is for its owner alone.
+func newMode(b binding, p string) string {
+	if p == b.Key || p == b.Keystore {
+		return "600"
+	}
+	return "644"
+}
+
+// createFile makes an empty file with the mode it must have before anything secret is written to it.
+func (s *sshHost) createFile(ctx context.Context, p, as, mode string) error {
+	if _, err := s.priv(ctx, as, nil, "install", "-m", mode, "/dev/null", p); err != nil {
+		return fmt.Errorf("create %s: %w", p, err)
+	}
+	return nil
 }
 
 // putFile overwrites a file in place, which keeps its owner, mode and security label, and reads it back.
@@ -357,6 +397,7 @@ type change struct {
 	path, as string
 	old, new []byte
 	written  bool
+	create   string // the mode of a file that is not there yet and is created; "" for one that is replaced
 }
 
 // service is everything to do for one unit: it is reloaded or restarted once, whatever it holds.
@@ -400,15 +441,16 @@ func (linuxTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugin.
 				}
 				continue
 			}
-			as, err := h.writerOf(ctx, p)
+			as, create, err := h.writerOf(ctx, p)
 			if err != nil {
 				return "", err
 			}
-			old, err := h.priv(ctx, "", nil, "cat", "--", p)
-			if err != nil {
+			c := &change{path: p, as: as, new: want[p]}
+			if create {
+				c.create = newMode(x, p)
+			} else if c.old, err = h.priv(ctx, "", nil, "cat", "--", p); err != nil {
 				return "", fmt.Errorf("read %s: %w", p, err)
 			}
-			c := &change{path: p, as: as, old: old, new: want[p]}
 			seen[p] = c
 			sv.changes = append(sv.changes, c)
 		}
@@ -457,6 +499,11 @@ func (h *sshHost) deployService(ctx context.Context, host string, sv *service, b
 	}
 	for _, c := range sv.changes {
 		c.written = true // before the attempt: a write that was cut off may have happened
+		if c.create != "" {
+			if err := h.createFile(ctx, c.path, c.as, c.create); err != nil {
+				return nil, err
+			}
+		}
 		if err := h.putFile(ctx, c.path, c.as, c.new); err != nil {
 			return nil, err
 		}
@@ -494,6 +541,13 @@ func (h *sshHost) restore(ctx context.Context, sv *service) string {
 			continue
 		}
 		changed = true
+		if c.create != "" {
+			// it was not there before: take it away again, so the service is as it was
+			if _, err := h.priv(ctx, c.as, nil, "rm", "-f", "--", c.path); err != nil {
+				return "could NOT be put back: remove " + c.path + ": " + err.Error()
+			}
+			continue
+		}
 		if err := h.putFile(ctx, c.path, c.as, c.old); err != nil {
 			return "could NOT be put back: " + err.Error()
 		}

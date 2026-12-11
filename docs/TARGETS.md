@@ -143,6 +143,9 @@ encrypted, or without). Root login is not needed. Apache and Tomcat are supporte
 - Discover lists the certificates in use; the ticked ones are stored with the target.
 - Files are overwritten in place with `tee`, as the file's owner. A file of root is only written where every directory
   leading to it belongs to root. Previous contents are kept in memory, read back after writing, and restored on failure.
+- A file entered by hand that is not there yet, in a folder that is, is created by the first deployment (`install -m 600
+  /dev/null` for a key or keystore, 644 for a certificate, then `tee`), as the folder's owner and under the same rule.
+  If the deployment fails, the files it created are removed again.
 - The trade against the helper: the stored login can do whatever its sudo allows. The dialog shows exact sudo rules
   (no wildcards) for those who want to limit it.
 

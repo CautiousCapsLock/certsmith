@@ -30,6 +30,7 @@ type linuxRow struct {
 	Why     string   `json:"why"`     // why it cannot be replaced; empty when it can
 	Value   *binding `json:"value"`   // what is stored when it is ticked
 	Rules   []string `json:"rules"`   // the commands it needs, for a sudo rule
+	Create  []string `json:"create"`  // files that are not there yet and are created by the first deployment
 }
 
 type linuxFound struct {
@@ -43,7 +44,7 @@ const findScript = `PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
 [ -r /etc/os-release ] && (. /etc/os-release; printf 'os\t%s\n' "$PRETTY_NAME")
 command -v systemctl >/dev/null 2>&1 && echo systemd
 command -v openssl >/dev/null 2>&1 && echo openssl
-for c in stat cat tee systemctl docker apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
+for c in stat cat tee install rm systemctl docker apache2ctl apachectl httpd; do f=$(command -v $c) && printf 'bin\t%s\t%s\n' $c "$f"; done
 for u in apache2 httpd; do systemctl is-active --quiet $u 2>/dev/null && printf 'apache\t%s\n' $u; done
 for c in apache2ctl apachectl httpd; do command -v $c >/dev/null 2>&1 && printf 'ctl\t%s\n' $c; done
 for d in /etc/apache2/ports.conf /etc/apache2/sites-enabled /etc/apache2/conf-enabled /etc/apache2/vhosts.d /etc/apache2/conf.d /etc/httpd/conf /etc/httpd/conf.d; do [ -e $d ] && printf 'conf\t%s\n' $d; done
@@ -256,6 +257,12 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 		}
 		out, err := h.priv(ctx, "", nil, "readlink", "-f", "--", *p)
 		real := strings.TrimSpace(string(out))
+		if err != nil {
+			// a file that is not there yet, in a folder that is: it is created by the first deployment
+			if dout, derr := h.priv(ctx, "", nil, "readlink", "-f", "--", path.Dir(*p)); derr == nil {
+				real, err = path.Join(strings.TrimSpace(string(dout)), path.Base(*p)), nil
+			}
+		}
 		if err != nil || !goodPath(real) {
 			r.Files = append(r.Files, *p)
 			set(*p + " could not be found.")
@@ -266,7 +273,7 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 		}
 		*p = real
 		r.Files = append(r.Files, real)
-		as, err := h.writerOf(ctx, real)
+		as, create, err := h.writerOf(ctx, real)
 		if err != nil {
 			set(err.Error())
 			continue
@@ -276,6 +283,11 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 			run = as
 		}
 		r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real), " "), "(root) cat -- "+real, "("+run+") tee -- "+real)
+		if create {
+			r.Create = append(r.Create, real)
+			r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real)[1:], " "),
+				"("+run+") install -m "+newMode(b, *p)+" /dev/null "+real, "("+run+") rm -f -- "+real)
+		}
 	}
 	if b.ServerXML != "" {
 		r.Rules = append(r.Rules, "(root) cat -- "+b.ServerXML)

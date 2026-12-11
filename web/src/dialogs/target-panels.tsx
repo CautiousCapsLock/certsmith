@@ -242,6 +242,7 @@ type BindingRow = {
   expires?: string
   why?: string
   name?: string
+  create?: string[] // files that are not there yet: the first deployment creates them
 }
 
 // What a Linux server (or an appliance with several places) uses certificates for: read from the
@@ -412,11 +413,14 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
                         </TableCell>
                         <TableCell className="align-top font-mono text-[12px] whitespace-normal">
                           {(r.files || []).map((f) => (
-                            <div key={f}>{f}</div>
+                            <div key={f}>
+                              {f}
+                              {r.create?.includes(f) ? <span className="font-sans text-muted-foreground"> (not there yet: created)</span> : null}
+                            </div>
                           ))}
                         </TableCell>
                         <TableCell className="align-top whitespace-normal">
-                          {r.subject || (onDevice ? "" : "-")}
+                          {r.subject || (onDevice ? "" : r.create?.length ? "none yet" : "-")}
                           {r.expires ? <Meta>expires {r.expires}</Meta> : null}
                           {r.why ? <ErrText>{r.why}</ErrText> : null}
                           {warn ? <ErrText>The certificate chosen for this target does not cover {r.name}.</ErrText> : null}
