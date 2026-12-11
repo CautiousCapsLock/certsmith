@@ -301,7 +301,7 @@ export function TargetRow({ app, t, c }: { app: AppData; t: Target; c?: Certific
         </Meta>
         {addr ? <Meta>{kind}</Meta> : null}
       </div>
-      <div>
+      <div className="min-w-0">
         <TargetStatus app={app} t={t} c={c} />
         {t.deployed_at && !zero(t.deployed_at) && t.kind !== "watch" ? <Meta className="mt-1">deployed {ago(t.deployed_at)}</Meta> : null}
       </div>
