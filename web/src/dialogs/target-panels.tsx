@@ -316,10 +316,17 @@ export function BindingsPanel({ form, runTick }: { form: FormAccess; runTick: nu
 
   const chosenList = (list: Binding[]) =>
     list.map((b) => (
-      <label key={b.id} className="flex items-center gap-2 py-0.5 text-[13px]">
-        <Checkbox checked onCheckedChange={(v) => toggle(b, !!v)} />
-        {b.where}
-      </label>
+      <div key={b.id} className="flex flex-wrap items-center gap-x-3 py-0.5 text-[13px]">
+        <label className="flex items-center gap-2">
+          <Checkbox checked onCheckedChange={(v) => toggle(b, !!v)} />
+          {b.where}
+        </label>
+        {b.manual ? (
+          <button type="button" className="text-[13px] text-primary underline" onClick={() => setEditing(b)}>
+            Edit
+          </button>
+        ) : null}
+      </div>
     ))
 
   return (
