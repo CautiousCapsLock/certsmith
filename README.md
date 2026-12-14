@@ -112,7 +112,7 @@ An upgrade replaces the program and the unit file only. The listen address, fire
 | Option | Effect |
 |---|---|
 | `--listen ADDR:PORT` | Address of the web interface. Default `0.0.0.0:443` for a new installation; an upgrade keeps the current address. |
-| `--allow-from LIST` | Comma-separated networks allowed to reach the web interface, for example `192.0.2.0/24,198.51.100.7`. Default: any. Also applies firewall rules on an upgrade. |
+| `--allow-from LIST` | Comma-separated networks allowed to reach the web interface, for example `192.0.2.0/24,198.51.100.7`. Default: any. Also applies firewall rules on an upgrade. The rules go in before the service starts; a new install whose rules cannot all be applied is not started, and the option cannot be combined with `--no-firewall`. |
 | `--firewall`, `--no-firewall` | Apply firewall rules on an upgrade, or never modify the firewall. |
 | `--http-redirect`, `--no-http-redirect` | Enable or disable the port 80 redirect. On by default for a new installation that listens on 443. |
 | `--no-auto-updates` | Do not enable unattended security updates. |
@@ -128,7 +128,7 @@ Options accept `--option value` or `--option=value`. The installer warns when th
 
 ## Configuration
 
-The daemon reads `/etc/certsmith/certsmith.env`, which the installer creates once and never overwrites. After editing it, run `systemctl restart certsmith`.
+The daemon reads `/etc/certsmith/certsmith.env`, which the installer creates once and never overwrites. It is readable by root only, since it may hold `CERTSMITH_MASTER_KEY`. After editing it, run `systemctl restart certsmith`.
 
 | Variable | Purpose |
 |---|---|
