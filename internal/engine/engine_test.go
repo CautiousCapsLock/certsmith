@@ -515,11 +515,11 @@ func serveChain(t *testing.T, sendIntermediate bool) string {
 }
 
 func TestProbeSeesWhetherTheIntermediateIsSent(t *testing.T) {
-	bare := ProbeAddr(context.Background(), serveChain(t, false), "")
+	bare := ProbeAddr(context.Background(), serveChain(t, false), "", "")
 	if bare.Error != "" || bare.ChainLen != 1 || bare.SelfSigned {
 		t.Fatalf("a CA-signed certificate sent alone: %+v", bare)
 	}
-	full := ProbeAddr(context.Background(), serveChain(t, true), "")
+	full := ProbeAddr(context.Background(), serveChain(t, true), "", "")
 	if full.ChainLen != 2 {
 		t.Fatalf("leaf plus intermediate should be 2 certificates: %+v", full)
 	}
@@ -597,5 +597,33 @@ func TestStageWriterDescribesWhatTheIssuanceIsDoing(t *testing.T) {
 func TestDefaultDNSWaitIsGenerousButACertificateCanOverrideIt(t *testing.T) {
 	if defaultPropagationSeconds < 300 {
 		t.Fatalf("the default wait is %ds: Cloudflare was seen taking longer than 2 minutes", defaultPropagationSeconds)
+	}
+}
+
+// A certificate that only copies the expected serial number is not the deployed one: the fingerprint
+// decides when it is known. Security audit 2026-12-14.
+func TestProbeComparesTheFingerprintNotOnlyTheSerial(t *testing.T) {
+	addr := serveChain(t, true)
+	served := ProbeAddr(context.Background(), addr, "", "")
+	if served.Error != "" {
+		t.Fatal(served.Error)
+	}
+	if !ProbeAddr(context.Background(), addr, served.Serial, "").Match {
+		t.Error("the serial alone, with no fingerprint known, should still match")
+	}
+	impostor := ProbeAddr(context.Background(), addr, served.Serial, strings.Repeat("0", 64))
+	if impostor.Match {
+		t.Error("a certificate with the right serial and another fingerprint was taken for the deployed one")
+	}
+}
+
+// Device text stays on one line of an alert, so it cannot add lines that look like CertSmith's own.
+func TestDeviceTextCannotAddAlertLines(t *testing.T) {
+	db := &model.DB{Settings: model.DefaultSettings(), Targets: []model.Target{{ID: "t", Name: "fw", Enabled: true,
+		LastError: "refused\nTarget \"core\": deployed fine\r\n"}}}
+	for _, a := range desiredAlerts(db) {
+		if strings.ContainsAny(a.line, "\r\n") {
+			t.Errorf("alert line holds a line break: %q", a.line)
+		}
 	}
 }

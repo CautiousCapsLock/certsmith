@@ -193,7 +193,14 @@ func Missing(c *x509.Certificate) []string {
 	return out
 }
 
+// writeMu keeps two writers of the pair (a regeneration from the page and the automatic renewal) from
+// interleaving: each writes beside the final names, and interleaved renames could leave one writer's key
+// with the other's certificate, which the service refuses at its next start.
+var writeMu sync.Mutex
+
 func generateUntil(dir string, notAfter time.Time) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err

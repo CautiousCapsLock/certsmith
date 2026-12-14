@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CautiousCapsLock/certsmith/internal/notify"
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
 )
 
@@ -92,7 +94,7 @@ func (webhookTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugi
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(plugin.HidePath(ctx), http.MethodPost, u, bytes.NewReader(body)) // the URL may be a secret
 	if err != nil {
-		return "", err
+		return "", errors.New("the webhook URL is not valid") // never the URL itself: it may hold a token
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h := cfg["auth_header"]; h != "" {
@@ -100,7 +102,7 @@ func (webhookTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugi
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", err
+		return "", notify.WithoutURL(err) // the URL may hold a token
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))

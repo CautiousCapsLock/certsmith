@@ -3,8 +3,13 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/pem"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,7 +21,9 @@ import (
 // ProbeAddr connects over TLS and reports the leaf certificate being served.
 // Verification is skipped on purpose: the goal is to see what is served, even
 // when it is expired, self-signed or for the wrong name.
-func ProbeAddr(ctx context.Context, addr, expectSerial string) model.ProbeResult {
+// expectSHA256, when known, is the fingerprint of the certificate that should be served: a serial
+// number alone can be copied into a certificate anyone makes.
+func ProbeAddr(ctx context.Context, addr, expectSerial, expectSHA256 string) model.ProbeResult {
 	r := model.ProbeResult{Addr: addr, CheckedAt: time.Now()}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -46,6 +53,10 @@ func ProbeAddr(ctx context.Context, addr, expectSerial string) model.ProbeResult
 	r.Subject, r.Issuer = leaf.Subject.CommonName, leaf.Issuer.CommonName
 	r.NotAfter = leaf.NotAfter
 	r.Match = expectSerial == "" || r.Serial == expectSerial
+	if r.Match && expectSHA256 != "" {
+		fp := sha256.Sum256(leaf.Raw)
+		r.Match = hex.EncodeToString(fp[:]) == expectSHA256
+	}
 	return r
 }
 
@@ -194,10 +205,11 @@ func (e *Engine) probeTarget(ctx context.Context, id string) {
 		e.updateTarget(id, func(t *model.Target) { t.Probes = nil })
 		return
 	}
-	expect := ""
+	expect, expectSHA := "", ""
 	for _, c := range snap.Certificates {
 		if c.ID == t.CertID {
 			expect = c.Serial
+			expectSHA = leafSHA256(e.DataDir, c.ID)
 		}
 	}
 	manual := false
@@ -210,7 +222,7 @@ func (e *Engine) probeTarget(ctx context.Context, id string) {
 	}
 	var results []model.ProbeResult
 	for _, a := range addrs {
-		r := ProbeAddr(ctx, strings.TrimSpace(a), expect)
+		r := ProbeAddr(ctx, strings.TrimSpace(a), expect, expectSHA)
 		// A mismatch only counts as bad once we believe the target is up to date. A target that is
 		// installed by hand is never "deployed", so there the current certificate is the expectation.
 		bad := r.Error != "" || (!r.Match && expect != "" && (manual || t.DeployedSerial == expect))
@@ -220,4 +232,19 @@ func (e *Engine) probeTarget(ctx context.Context, id string) {
 		results = append(results, r)
 	}
 	e.updateTarget(id, func(t *model.Target) { t.Probes = results })
+}
+
+// leafSHA256 is the fingerprint of a certificate's current leaf, read from its fullchain.pem (the key is
+// not needed for this). "" when it cannot be read: the check then compares the serial number only.
+func leafSHA256(dataDir, id string) string {
+	fc, err := os.ReadFile(filepath.Join(dataDir, "certs", id, "fullchain.pem"))
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(fc)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return ""
+	}
+	fp := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(fp[:])
 }

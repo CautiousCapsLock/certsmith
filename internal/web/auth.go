@@ -578,6 +578,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.St.Update(func(db *model.DB) error {
+		if !userExists(db, me.Name) {
+			return errActorGone
+		}
 		for _, u := range db.Users {
 			if u.Name == name {
 				return errors.New("that username already exists")
@@ -595,6 +598,19 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+// errActorGone: the user making the change was deleted while the request was on its way. The check is
+// made inside the same update that makes the change, so a request already in flight cannot outlive them.
+var errActorGone = errors.New("your account no longer exists")
+
+func userExists(db *model.DB, name string) bool {
+	for _, u := range db.Users {
+		if strings.EqualFold(u.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Confirm string }
 	if !decode(w, r, &in) {
@@ -610,6 +626,9 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := s.St.Update(func(db *model.DB) error {
+		if !userExists(db, me.Name) {
+			return errActorGone
+		}
 		for i := range db.Users {
 			if db.Users[i].Name == name {
 				db.Users = append(db.Users[:i], db.Users[i+1:]...)

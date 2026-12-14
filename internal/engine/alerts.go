@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CautiousCapsLock/certsmith/internal/model"
 	"github.com/CautiousCapsLock/certsmith/internal/notify"
@@ -30,7 +31,7 @@ func desiredAlerts(db *model.DB) map[string]alert {
 			if c.Serial == "" || daysLeft(c.NotAfter) <= 7 {
 				lvl = "crit"
 			}
-			out["cert:"+c.ID+":error"] = alert{lvl, fmt.Sprintf("Certificate %q: issuance failing: %s", c.Name, c.LastError)}
+			out["cert:"+c.ID+":error"] = alert{lvl, fmt.Sprintf("Certificate %q: issuance failing: %s", c.Name, oneLine(c.LastError))}
 		}
 		if c.Serial != "" {
 			if d := daysLeft(c.NotAfter); d <= warn {
@@ -47,13 +48,13 @@ func desiredAlerts(db *model.DB) map[string]alert {
 			continue
 		}
 		if t.LastError != "" {
-			out["target:"+t.ID+":error"] = alert{"crit", fmt.Sprintf("Target %q: deployment failing: %s", t.Name, t.LastError)}
+			out["target:"+t.ID+":error"] = alert{"crit", fmt.Sprintf("Target %q: deployment failing: %s", t.Name, oneLine(t.LastError))}
 		}
 		for _, p := range t.Probes {
 			key := "probe:" + t.ID + ":" + p.Addr
 			switch {
 			case p.Error != "" && p.Bad >= 2:
-				out[key+":down"] = alert{"crit", fmt.Sprintf("%s (%s): cannot read served certificate: %s", t.Name, p.Addr, p.Error)}
+				out[key+":down"] = alert{"crit", fmt.Sprintf("%s (%s): cannot read served certificate: %s", t.Name, p.Addr, oneLine(p.Error))}
 			case p.Error == "":
 				if d := daysLeft(p.NotAfter); d <= warn {
 					lvl := "warn"
@@ -224,4 +225,15 @@ func (e *Engine) SendTest(ctx context.Context, s model.Settings) error {
 		Subject: "[CertSmith] test alert",
 		Body:    "If you can read this, CertSmith alert delivery works.\n",
 	})
+}
+
+// oneLine keeps text a device or server supplied on one line of an alert: new lines and other control
+// characters become spaces, so the text cannot add lines that look like CertSmith's own.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
