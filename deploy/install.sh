@@ -44,7 +44,8 @@ Usage: sh install.sh [options]
                          Settings are kept in /etc/certsmith/certsmith.env.
   --allow-from LIST      comma-separated networks allowed to reach the web page, for
                          example 192.0.2.0/24,198.51.100.7 (default: any). Applies the
-                         firewall rules even on an upgrade.
+                         firewall rules even on an upgrade, before the service starts.
+                         A new install whose rules cannot all be applied is not started.
   --http-redirect        make port 80 redirect to the HTTPS page (the default on a new
                          install that listens on 443). Applies on an upgrade too.
   --no-http-redirect     do not listen on port 80.
@@ -118,6 +119,7 @@ if [ -n "$ALLOW" ]; then
   for _n in $(printf '%s' "$ALLOW" | tr ',' ' '); do
     valid_net "$_n" || die "--allow-from: not an address or network: $_n"
   done
+  [ "$DO_FW" != no ] || die "--allow-from needs the firewall, so it cannot be used with --no-firewall"
   [ "$DO_FW" != auto ] || DO_FW=yes
 fi
 
@@ -135,13 +137,22 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -f "$UNIT_PATH" "$UNIT_PATH.prev" "$BIN_PATH" "$BIN_PATH.prev" "$BIN_PATH.new"
   # the data stays, so its key does too: a sealed key goes back beside it, as a file, before the seal goes
   if [ -f "$CRED_PATH" ] && [ "$PURGE" -ne 1 ]; then
-    if _k=$(systemd-creds decrypt --name="$CRED_NAME" "$CRED_PATH" - 2>/dev/null) && [ ${#_k} -eq 64 ]; then
-      ( umask 077; printf '%s\n' "$_k" > "$KEY_FILE" )
-      [ -n "$ROOT" ] || chown certsmith:certsmith "$KEY_FILE" 2>/dev/null || true
+    _k=""
+    if _d=$(systemd-creds decrypt --name="$CRED_NAME" "$CRED_PATH" - 2>/dev/null) && [ ${#_d} -eq 64 ]; then
+      # The data folder belongs to the service account, which could have put a link where the key goes:
+      # remove whatever is there, and write it as that account, so a link reaches nothing it can't already.
+      rm -f "$KEY_FILE"
+      if [ -z "$ROOT" ] && have runuser; then
+        printf '%s\n' "$_d" | runuser -u certsmith -- sh -c 'umask 077; set -C; cat > "$1"' sh "$KEY_FILE"
+      else
+        ( umask 077; set -C; printf '%s\n' "$_d" > "$KEY_FILE" )
+      fi && [ "$(cat "$KEY_FILE" 2>/dev/null)" = "$_d" ] && _k=$_d
+    fi
+    if [ -n "${_k:-}" ]; then
       rm -f "$CRED_PATH" "$DROPIN"; rmdir "${DROPIN%/*}" 2>/dev/null || true
       say "The master key is back in $KEY_FILE, with the data."
     else
-      warn "the sealed master key could not be opened, so it was left in $CRED_PATH: the data needs it"
+      warn "the sealed master key could not be opened or put back, so it was left in $CRED_PATH: the data needs it"
     fi
   elif [ "$PURGE" -eq 1 ]; then
     rm -f "$CRED_PATH" "$DROPIN"; rmdir "${DROPIN%/*}" 2>/dev/null || true
@@ -305,7 +316,7 @@ if [ -f ./THIRD_PARTY_NOTICES.txt ]; then
 fi
 
 if [ "$HAD_ENV" -eq 0 ] || [ "$LISTEN" != "$CUR_LISTEN" ] || [ "$CUR_ARGS" != "$ORIG_ARGS" ]; then
-  umask 022
+  umask 077 # it may also hold CERTSMITH_MASTER_KEY
   {
     echo "# Written by install.sh. Read by certsmith.service; edit and run"
     echo "#   systemctl restart certsmith"
@@ -316,12 +327,111 @@ if [ "$HAD_ENV" -eq 0 ] || [ "$LISTEN" != "$CUR_LISTEN" ] || [ "$CUR_ARGS" != "$
   } > "$ENV_PATH.new"
   mv -f "$ENV_PATH.new" "$ENV_PATH"
 fi
+chmod 600 "$ENV_PATH" 2>/dev/null || true
 
 # a new installation gets its master key here, so that it can be sealed straight away (below)
 if [ "$FRESH" -eq 1 ] && [ "$SEAL" = yes ] && [ ! -f "$KEY_FILE" ] && [ ! -f "$CRED_PATH" ] && have systemd-creds; then
   mkdir -p "$ROOT$DATA_DIR" && chmod 700 "$ROOT$DATA_DIR"
   ( umask 077; od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$KEY_FILE"; echo >> "$KEY_FILE" )
   [ -n "$ROOT" ] || chown -R certsmith:certsmith "$ROOT$DATA_DIR"
+fi
+
+# ---- host configuration: new installs only, or when asked ------------------------------
+ssh_ports() {
+  {
+    if [ -n "${SSH_CONNECTION:-}" ]; then
+      # shellcheck disable=SC2086
+      set -- $SSH_CONNECTION; [ $# -ge 4 ] && echo "$4"
+    fi
+    have sshd && sshd -T 2>/dev/null | sed -n 's/^port //p'
+    have ss   && ss -H -ltnp 2>/dev/null | awk '/sshd/ { n = split($4, a, ":"); print a[n] }'
+    true
+  } | grep -E '^[0-9]+$' | sort -u
+}
+
+FW_NOTE=""; FW_APPLIED=0; FW_FAILED=0
+setup_firewall() {
+  if ! have ufw && have apt-get; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null 2>&1 || true
+  fi
+  if ! have ufw; then
+    FW_NOTE="ufw is not available, so no firewall rules were added."
+    FW_FAILED=1
+    return 0
+  fi
+  _active=0
+  ufw status 2>/dev/null | head -1 | grep -qi 'status: active' && _active=1
+  : > "$FW_RECORD.new"
+  [ ! -f "$FW_RECORD" ] || cat "$FW_RECORD" >> "$FW_RECORD.new"
+
+  if [ "$_active" -eq 0 ]; then
+    # about to switch the firewall on: keep the session this script is running in
+    for _p in $(ssh_ports); do
+      ufw allow "$_p/tcp" >/dev/null 2>&1 || true
+      say "firewall: kept SSH open on $_p/tcp"
+    done
+    ufw default deny incoming  >/dev/null 2>&1 || true
+    ufw default allow outgoing >/dev/null 2>&1 || true
+  fi
+
+  _failed=0; _narrowing=0
+  for _port in $PORT $REDIRECT_PORT; do
+    for _n in $(printf '%s' "${ALLOW:-any}" | tr ',' ' '); do
+      if [ "$_n" = any ]; then _spec="allow $_port/tcp"
+      else                     _spec="allow from $_n to any port $_port proto tcp"; _narrowing=1
+      fi
+      # shellcheck disable=SC2086  # words validated above
+      _out=$(ufw $_spec 2>&1) || { warn "ufw: $_out"; _failed=1; continue; }
+      case "$_out" in
+        *"Skipping adding existing rule"*) say "firewall: already present: $_spec" ;;
+        *) echo "$_spec" >> "$FW_RECORD.new"; say "firewall: $_spec" ;;
+      esac
+    done
+  done
+
+  # Narrowing to specific networks must also take away the open-to-any rule this installer added on an
+  # earlier run, or the new rules change nothing. Done only after every new rule is in place, so a
+  # failure cannot leave the port closed, and only for rules recorded as ours.
+  if [ "$_narrowing" -eq 1 ] && [ "$_failed" -eq 0 ]; then
+    for _port in $PORT $REDIRECT_PORT; do
+      _old="allow $_port/tcp"
+      if grep -qxF "$_old" "$FW_RECORD.new" 2>/dev/null; then
+        if ufw --force delete $_old >/dev/null 2>&1; then
+          grep -vxF "$_old" "$FW_RECORD.new" > "$FW_RECORD.tmp" || true
+          mv -f "$FW_RECORD.tmp" "$FW_RECORD.new"
+          say "firewall: removed the open-to-any rule: $_old"
+        else
+          warn "could not remove the open-to-any rule '$_old'; remove it with: ufw delete $_old"
+        fi
+      elif ufw status 2>/dev/null | grep -E "^$_port/tcp +ALLOW +Anywhere" >/dev/null; then
+        warn "an existing firewall rule still allows $_port/tcp from any source (it was not added by this installer); remove it with: ufw delete allow $_port/tcp"
+      fi
+    done
+  fi
+
+  if [ "$_active" -eq 0 ]; then
+    ufw --force enable >/dev/null 2>&1 || { warn "could not enable ufw"; _failed=1; }
+  fi
+  mv -f "$FW_RECORD.new" "$FW_RECORD"
+  FW_APPLIED=1
+  [ "$_failed" -eq 0 ] || FW_FAILED=1
+}
+
+
+# The firewall goes in before the first start: a new install serves its setup page, which creates the
+# first administrator, and that page must never be open to the networks --allow-from leaves out.
+if [ "$DO_FW" = yes ] || { [ "$DO_FW" = auto ] && [ "$FRESH" -eq 1 ]; }; then
+  setup_firewall
+elif [ "$DO_FW" = no ]; then
+  FW_NOTE="firewall: left alone (--no-firewall)"
+elif [ "$FRESH" -eq 0 ]; then
+  FW_NOTE="firewall: left alone on upgrade (use --firewall or --allow-from to apply rules)"
+fi
+if [ -n "$ALLOW" ] && [ "$FW_FAILED" -eq 1 ]; then
+  if [ ! -f "$ROOT$DATA_DIR/db.json" ]; then
+    die "the --allow-from firewall rules could not all be applied, so CertSmith was not started: its setup page would be open to every network. Fix ufw, then run the installer again."
+  fi
+  warn "the --allow-from firewall rules could not all be applied: the web page may still be reachable from other networks. Check with: ufw status"
 fi
 
 systemctl daemon-reload
@@ -424,85 +534,6 @@ seal_master_key() {
 }
 seal_master_key
 
-# ---- host configuration: new installs only, or when asked ------------------------------
-ssh_ports() {
-  {
-    if [ -n "${SSH_CONNECTION:-}" ]; then
-      # shellcheck disable=SC2086
-      set -- $SSH_CONNECTION; [ $# -ge 4 ] && echo "$4"
-    fi
-    have sshd && sshd -T 2>/dev/null | sed -n 's/^port //p'
-    have ss   && ss -H -ltnp 2>/dev/null | awk '/sshd/ { n = split($4, a, ":"); print a[n] }'
-    true
-  } | grep -E '^[0-9]+$' | sort -u
-}
-
-FW_NOTE=""; FW_APPLIED=0
-setup_firewall() {
-  if ! have ufw && have apt-get; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null 2>&1 || true
-  fi
-  if ! have ufw; then
-    FW_NOTE="ufw is not available, so no firewall rules were added."
-    return 0
-  fi
-  _active=0
-  ufw status 2>/dev/null | head -1 | grep -qi 'status: active' && _active=1
-  : > "$FW_RECORD.new"
-  [ ! -f "$FW_RECORD" ] || cat "$FW_RECORD" >> "$FW_RECORD.new"
-
-  if [ "$_active" -eq 0 ]; then
-    # about to switch the firewall on: keep the session this script is running in
-    for _p in $(ssh_ports); do
-      ufw allow "$_p/tcp" >/dev/null 2>&1 || true
-      say "firewall: kept SSH open on $_p/tcp"
-    done
-    ufw default deny incoming  >/dev/null 2>&1 || true
-    ufw default allow outgoing >/dev/null 2>&1 || true
-  fi
-
-  _failed=0; _narrowing=0
-  for _port in $PORT $REDIRECT_PORT; do
-    for _n in $(printf '%s' "${ALLOW:-any}" | tr ',' ' '); do
-      if [ "$_n" = any ]; then _spec="allow $_port/tcp"
-      else                     _spec="allow from $_n to any port $_port proto tcp"; _narrowing=1
-      fi
-      # shellcheck disable=SC2086  # words validated above
-      _out=$(ufw $_spec 2>&1) || { warn "ufw: $_out"; _failed=1; continue; }
-      case "$_out" in
-        *"Skipping adding existing rule"*) say "firewall: already present: $_spec" ;;
-        *) echo "$_spec" >> "$FW_RECORD.new"; say "firewall: $_spec" ;;
-      esac
-    done
-  done
-
-  # Narrowing to specific networks must also take away the open-to-any rule this installer added on an
-  # earlier run, or the new rules change nothing. Done only after every new rule is in place, so a
-  # failure cannot leave the port closed, and only for rules recorded as ours.
-  if [ "$_narrowing" -eq 1 ] && [ "$_failed" -eq 0 ]; then
-    for _port in $PORT $REDIRECT_PORT; do
-      _old="allow $_port/tcp"
-      if grep -qxF "$_old" "$FW_RECORD.new" 2>/dev/null; then
-        if ufw --force delete $_old >/dev/null 2>&1; then
-          grep -vxF "$_old" "$FW_RECORD.new" > "$FW_RECORD.tmp" || true
-          mv -f "$FW_RECORD.tmp" "$FW_RECORD.new"
-          say "firewall: removed the open-to-any rule: $_old"
-        else
-          warn "could not remove the open-to-any rule '$_old'; remove it with: ufw delete $_old"
-        fi
-      elif ufw status 2>/dev/null | grep -E "^$_port/tcp +ALLOW +Anywhere" >/dev/null; then
-        warn "an existing firewall rule still allows $_port/tcp from any source (it was not added by this installer); remove it with: ufw delete allow $_port/tcp"
-      fi
-    done
-  fi
-
-  if [ "$_active" -eq 0 ]; then
-    ufw --force enable >/dev/null 2>&1 || warn "could not enable ufw"
-  fi
-  mv -f "$FW_RECORD.new" "$FW_RECORD"
-  FW_APPLIED=1
-}
-
 setup_auto_updates() {
   have apt-get || return 0
   if have dpkg && dpkg -s unattended-upgrades >/dev/null 2>&1; then
@@ -544,13 +575,6 @@ EOF
   say "hardening: wrote $_f"
 }
 
-if [ "$DO_FW" = yes ] || { [ "$DO_FW" = auto ] && [ "$FRESH" -eq 1 ]; }; then
-  setup_firewall
-elif [ "$DO_FW" = no ]; then
-  FW_NOTE="firewall: left alone (--no-firewall)"
-elif [ "$FRESH" -eq 0 ]; then
-  FW_NOTE="firewall: left alone on upgrade (use --firewall or --allow-from to apply rules)"
-fi
 if [ "$FRESH" -eq 1 ] && [ "$DO_UPD" = yes ]; then setup_auto_updates; fi
 if [ "$HARDEN" -eq 1 ]; then harden_kernel; fi
 

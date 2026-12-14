@@ -51,7 +51,7 @@ upgrade. Options accept either `--option value` or `--option=value`.
 | Option | Default | Effect |
 |---|---|---|
 | `--listen ADDR:PORT` | New install: `0.0.0.0:443`. Upgrade: the current address. | Address of the web interface. Written to `/etc/certsmith/certsmith.env`. |
-| `--allow-from LIST` | `any` | Comma-separated addresses or networks (or the word `any`) allowed to reach the web interface and the redirect port. Applies firewall rules even on an upgrade. When narrowing from `any`, the open-to-any rules this installer added earlier for the same ports are removed after the new rules are in place. Each value is validated: only hexadecimal digits, `:`, `.` and `/` are accepted. |
+| `--allow-from LIST` | `any` | Comma-separated addresses or networks (or the word `any`) allowed to reach the web interface and the redirect port. Applies firewall rules even on an upgrade. When narrowing from `any`, the open-to-any rules this installer added earlier for the same ports are removed after the new rules are in place. Each value is validated: only hexadecimal digits, `:`, `.` and `/` are accepted. The rules are applied before the service starts. If any cannot be applied (no ufw, a rule refused, ufw not enabled), a new install stops without starting the service and an upgrade warns. Not accepted with `--no-firewall`. |
 | `--firewall` | | Apply firewall rules on an upgrade (a new install always does, unless `--no-firewall`). |
 | `--no-firewall` | | Never touch the firewall. |
 | `--http-redirect` | New install on 443: on. Upgrade: unchanged. | Listen on `0.0.0.0:80` and redirect to HTTPS. Not applied when the interface is plain HTTP (`-no-tls`). |
