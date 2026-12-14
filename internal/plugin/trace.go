@@ -107,7 +107,7 @@ func Record(ctx context.Context, method string, u *url.URL, status int, took tim
 	}
 	c.Detail, _ = ctx.Value(detailKey{}).(string)
 	if err != nil {
-		c.Error = cleanErr(err)
+		c.Error = model.Clip(cleanErr(err))
 	}
 	t.add(c)
 }

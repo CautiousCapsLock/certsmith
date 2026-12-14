@@ -15,6 +15,9 @@ import (
 	"github.com/CautiousCapsLock/certsmith/internal/plugin"
 )
 
+// maxUsedBy is how many virtual servers are named for one certificate group in discovery.
+const maxUsedBy = 50
+
 func init() { plugin.RegisterTarget(fortiADC{}) }
 
 // fortiADC uploads the certificate and points members of local certificate groups at it. A virtual server's
@@ -178,7 +181,7 @@ func (fortiADC) Discover(ctx context.Context, cfg map[string]string) (any, error
 		byProfile := map[string][]string{}
 		if vss, err := c.list(ctx, adcVirtuals, c.q()); err == nil {
 			for _, v := range vss {
-				if p := str(v, adcVSProfile); p != "" {
+				if p := str(v, adcVSProfile); p != "" && len(byProfile[p]) < maxUsedBy {
 					byProfile[p] = append(byProfile[p], str(v, "mkey", "name"))
 				}
 			}
@@ -189,7 +192,11 @@ func (fortiADC) Discover(ctx context.Context, cfg map[string]string) (any, error
 				if len(names) == 0 {
 					names = []string{"profile " + str(p, "mkey", "name") + " (no virtual server)"}
 				}
-				usedBy[g] = append(usedBy[g], names...)
+				// only shown to the reader, so a short list is enough: a device that sends many
+				// profiles and servers must not make this grow as their product
+				if room := maxUsedBy - len(usedBy[g]); room > 0 {
+					usedBy[g] = append(usedBy[g], names[:min(room, len(names))]...)
+				}
 			}
 		}
 	} else {

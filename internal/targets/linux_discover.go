@@ -62,7 +62,7 @@ for p in /proc/[0-9]*; do
   u=$(sed -n 's#.*/\([^/]*\)\.service$#\1#p' $p/cgroup 2>/dev/null | head -n 1)
   c=$(grep -oE 'docker[-/][0-9a-f]{64}' $p/cgroup 2>/dev/null | head -n 1 | grep -oE '[0-9a-f]{64}')
   [ -z "$c" ] || u=''
-  printf 'py\t%s\t%s\t%s\t%s\n' "${p#/proc/}" "$u" "$(tr '\000\t\n' '\037  ' < $p/cmdline)" "$c"
+  printf 'py\t%s\t%s\t%s\t%s\n' "${p#/proc/}" "$u" "$(tr '\000\t\n' '\037  ' < $p/cmdline | head -c 4096)" "$c"
 done
 exit 0
 `
@@ -565,9 +565,17 @@ func (h *sshHost) dockerFiles(ctx context.Context, known map[string]bool, why ma
 		}
 		args := append([]string{"find"}, dirs...)
 		args = append(args, "-maxdepth", "4", "-type", "f", "-size", "-65k", "(", "-name", "*.pem", "-o", "-name", "*.crt",
-			"-o", "-name", "*.cer", "-o", "-name", "*.key", ")", "-print")
+			"-o", "-name", "*.cer", "-o", "-name", "*.key", ")", "-print0")
 		list, _ := h.priv(ctx, "", nil, args...) // a folder that cannot be read is not a failure
-		bs := h.pairFiles(ctx, ct, strings.Fields(string(list)), why)
+		// NUL-separated: a file name with a space or a new line in it, which a container can make,
+		// must not become two paths, one of them outside the container's folders
+		var files []string
+		for _, p := range strings.Split(string(list), "\x00") {
+			if p != "" && underAny(p, dirs) {
+				files = append(files, p)
+			}
+		}
+		bs := h.pairFiles(ctx, ct, files, why)
 		found = append(found, bs...)
 	}
 	return found, notes
@@ -661,4 +669,15 @@ func (h *sshHost) pairFiles(ctx context.Context, ct *dockerContainer, files []st
 		out = append(out, b)
 	}
 	return out
+}
+
+// underAny tells whether p is one of dirs or inside one of them.
+func underAny(p string, dirs []string) bool {
+	for _, d := range dirs {
+		d = strings.TrimSuffix(d, "/")
+		if p == d || strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
 }
