@@ -78,8 +78,9 @@ Components
   MIT          github.com/ghodss/yaml v1.0.0
   Apache-2.0   github.com/go-acme/alidns-20150109/v5 v5.6.1
   Apache-2.0   github.com/go-acme/esa-20240910/v3 v3.14.2
+  Apache-2.0   github.com/go-acme/huaweicloudv3dns v0.1.225
   Apache-2.0   github.com/go-acme/jdcloud-sdk-go v1.64.0
-  MIT          github.com/go-acme/lego/v5 v5.8.2
+  MIT          github.com/go-acme/lego/v5 v5.10.0
   Apache-2.0   github.com/go-acme/tencentclouddnspod v1.3.131
   Apache-2.0   github.com/go-acme/tencentedgdeone v1.3.186
   MIT          github.com/go-errors/errors v1.0.2
@@ -113,7 +114,6 @@ Components
   MPL-2.0      github.com/hashicorp/go-retryablehttp v0.7.8
   MPL-2.0      github.com/hashicorp/go-uuid v1.0.4
   MPL-2.0      github.com/hashicorp/hcl v1.0.0
-  Apache-2.0   github.com/huaweicloud/huaweicloud-sdk-go-v3 v0.1.223
   Apache-2.0   github.com/infobloxopen/infoblox-go-client/v2 v2.12.0
   Apache-2.0   github.com/jcmturner/aescts/v2 v2.0.0
   Apache-2.0   github.com/jcmturner/dnsutils/v2 v2.0.0
@@ -189,7 +189,7 @@ Components
   MIT          github.com/yandex-cloud/go-sdk/services/dns v0.0.112
   MIT          github.com/yandex-cloud/go-sdk/v2 v2.191.0
   MIT          github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78
-  Apache-2.0   go.mongodb.org/mongo-driver v1.17.10
+  Apache-2.0   go.mongodb.org/mongo-driver/v2 v2.10.1
   Apache-2.0   go.opentelemetry.io/auto/sdk v1.2.1
   Apache-2.0   go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0
   Apache-2.0   go.opentelemetry.io/otel v1.47.0
@@ -200,19 +200,19 @@ Components
   MIT          go.uber.org/ratelimit v0.3.1
   MIT          go.uber.org/zap v1.28.0
   Apache-2.0   go.yaml.in/yaml/v3 v3.0.6
-  BSD-3-Clause golang.org/x/crypto v0.60.0
-  BSD-3-Clause golang.org/x/net v0.64.0
+  BSD-3-Clause golang.org/x/crypto v0.61.0
+  BSD-3-Clause golang.org/x/net v0.65.0
   BSD-3-Clause golang.org/x/oauth2 v0.38.0
   BSD-3-Clause golang.org/x/sync v0.25.0
-  BSD-3-Clause golang.org/x/sys v0.50.0
-  BSD-3-Clause golang.org/x/text v0.44.0
+  BSD-3-Clause golang.org/x/sys v0.51.0
+  BSD-3-Clause golang.org/x/text v0.45.0
   BSD-3-Clause golang.org/x/time v0.16.0
   BSD-3-Clause google.golang.org/api v0.316.0
   Apache-2.0   google.golang.org/genproto/googleapis/api v0.0.0-20261012220534-4341edf3f941
   Apache-2.0   google.golang.org/genproto/googleapis/rpc v0.0.0-20261104224025-d1e00e9f33ab
   Apache-2.0   google.golang.org/grpc v1.85.0
   BSD-3-Clause google.golang.org/protobuf v1.36.12
-  Apache-2.0   gopkg.in/ini.v1 v1.67.3
+  Apache-2.0   gopkg.in/ini.v1 v1.68.0
   Apache-2.0   gopkg.in/ns1/ns1-go.v2 v2.18.0
   Apache-2.0   gopkg.in/yaml.v2 v2.4.0
   Apache-2.0   gopkg.in/yaml.v3 v3.0.1
@@ -236,7 +236,7 @@ Components
   MIT          npm:tw-animate-css 1.4.0
   MIT          npm:use-sync-external-store 1.7.0
   BSD-3-Clause rsc.io/qr v0.2.0
-  BSD-3-Clause software.sslmate.com/src/go-pkcs12 v0.7.4
+  BSD-3-Clause software.sslmate.com/src/go-pkcs12 v0.8.0
 
 
 ================================================================================
@@ -9008,6 +9008,88 @@ Apache License
 
 
 ================================================================================
+github.com/go-acme/huaweicloudv3dns v0.1.225
+Licence: Apache-2.0
+Source:  https://github.com/go-acme/huaweicloudv3dns
+
+--- LICENSE ---
+
+Copyright (c) Huawei Technologies Co., Ltd. 2020-present. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+
+
+Copyright of core/auth/signer/escape.go
+
+Copyright (c) 2009 The Go Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+
+Copyright of core/auth/signer/signer.go
+
+Copyright (c) 2014, Xianjie
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+================================================================================
 github.com/go-acme/jdcloud-sdk-go v1.64.0
 Licence: Apache-2.0
 Source:  https://github.com/go-acme/jdcloud-sdk-go
@@ -9218,7 +9300,7 @@ Apache License
 
 
 ================================================================================
-github.com/go-acme/lego/v5 v5.8.2
+github.com/go-acme/lego/v5 v5.10.0
 Licence: MIT
 Source:  https://github.com/go-acme/lego/v5
 
@@ -14027,88 +14109,6 @@ Exhibit B - “Incompatible With Secondary Licenses” Notice
       This Source Code Form is “Incompatible
       With Secondary Licenses”, as defined by
       the Mozilla Public License, v. 2.0.
-
-
-================================================================================
-github.com/huaweicloud/huaweicloud-sdk-go-v3 v0.1.223
-Licence: Apache-2.0
-Source:  https://github.com/huaweicloud/huaweicloud-sdk-go-v3
-
---- LICENSE ---
-
-Copyright (c) Huawei Technologies Co., Ltd. 2020-present. All rights reserved.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-     http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-
-
-
-Copyright of core/auth/signer/escape.go
-
-Copyright (c) 2009 The Go Authors. All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-   * Neither the name of Google Inc. nor the names of its
-contributors may be used to endorse or promote products derived from
-this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
-
-Copyright of core/auth/signer/signer.go
-
-Copyright (c) 2014, Xianjie
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without modification,
-are permitted provided that the following conditions are met:
-
-* Redistributions of source code must retain the above copyright notice, this
-  list of conditions and the following disclaimer.
-
-* Redistributions in binary form must reproduce the above copyright notice, this
-  list of conditions and the following disclaimer in the documentation and/or
-  other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
-ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
-(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
-LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
-ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
@@ -23354,9 +23354,9 @@ SOFTWARE.
 
 
 ================================================================================
-go.mongodb.org/mongo-driver v1.17.10
+go.mongodb.org/mongo-driver/v2 v2.10.1
 Licence: Apache-2.0
-Source:  https://pkg.go.dev/go.mongodb.org/mongo-driver@v1.17.10
+Source:  https://pkg.go.dev/go.mongodb.org/mongo-driver/v2@v2.10.1
 
 --- LICENSE ---
 
@@ -25134,9 +25134,9 @@ limitations under the License.
 
 
 ================================================================================
-golang.org/x/crypto v0.60.0
+golang.org/x/crypto v0.61.0
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/golang.org/x/crypto@v0.60.0
+Source:  https://pkg.go.dev/golang.org/x/crypto@v0.61.0
 
 --- LICENSE ---
 
@@ -25170,9 +25170,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-golang.org/x/net v0.64.0
+golang.org/x/net v0.65.0
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/golang.org/x/net@v0.64.0
+Source:  https://pkg.go.dev/golang.org/x/net@v0.65.0
 
 --- LICENSE ---
 
@@ -25278,9 +25278,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-golang.org/x/sys v0.50.0
+golang.org/x/sys v0.51.0
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/golang.org/x/sys@v0.50.0
+Source:  https://pkg.go.dev/golang.org/x/sys@v0.51.0
 
 --- LICENSE ---
 
@@ -25314,9 +25314,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-golang.org/x/text v0.44.0
+golang.org/x/text v0.45.0
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/golang.org/x/text@v0.44.0
+Source:  https://pkg.go.dev/golang.org/x/text@v0.45.0
 
 --- LICENSE ---
 
@@ -26104,9 +26104,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-gopkg.in/ini.v1 v1.67.3
+gopkg.in/ini.v1 v1.68.0
 Licence: Apache-2.0
-Source:  https://pkg.go.dev/gopkg.in/ini.v1@v1.67.3
+Source:  https://pkg.go.dev/gopkg.in/ini.v1@v1.68.0
 
 --- LICENSE ---
 
@@ -27604,9 +27604,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-software.sslmate.com/src/go-pkcs12 v0.7.4
+software.sslmate.com/src/go-pkcs12 v0.8.0
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/software.sslmate.com/src/go-pkcs12@v0.7.4
+Source:  https://pkg.go.dev/software.sslmate.com/src/go-pkcs12@v0.8.0
 
 --- LICENSE ---
 
