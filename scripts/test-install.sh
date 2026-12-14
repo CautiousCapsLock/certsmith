@@ -256,8 +256,18 @@ suite() {
   case "$OUT" in *"192.0.2.10"*"[2a0e"*) pass "no network list: every address is listed" ;; *) fail "all listed" "$OUT" ;; esac
 
   newcase reachnofw
-  STUB_ADDRS="192.0.2.10 2a0e:1d47:cc85:c400::1" STUB_LISTEN=443 run --allow-from 203.0.113.0/24 --no-firewall
-  case "$OUT" in *"192.0.2.10"*"[2a0e"*) pass "firewall untouched: every address is listed" ;; *) fail "firewall untouched: all listed" "$OUT" ;; esac
+  STUB_LISTEN=443 run --allow-from 203.0.113.0/24 --no-firewall
+  { [ "$RC" -ne 0 ] && ! logged "systemctl restart"; } && pass "--allow-from with --no-firewall is refused" || fail "--allow-from with --no-firewall is refused" "$OUT"
+
+  # a new install's setup page must never be served to networks --allow-from leaves out
+  newcase allowfail
+  STUB_UFW_FAIL="allow from" STUB_LISTEN=443 run --allow-from 203.0.113.0/24
+  { [ "$RC" -ne 0 ] && ! logged "systemctl restart certsmith.service"; } && pass "allow-from failure: a new install is not started" || fail "allow-from failure: a new install is not started" "$OUT"
+  newcase allowfirst
+  STUB_LISTEN=443 run --allow-from 203.0.113.0/24
+  a=$(lineno "ufw allow from 203.0.113.0/24 to any port 443"); b=$(lineno "systemctl restart certsmith.service")
+  { [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; } && pass "allow-from: rules go in before the first start" || fail "allow-from: rules before start" "add@$a start@$b"
+  case "$(ls -l "$R/etc/certsmith/certsmith.env")" in -rw-------*) pass "env file is readable by root only" ;; *) fail "env file mode" "$(ls -l "$R/etc/certsmith/certsmith.env")" ;; esac
 
   newcase badallow
   run --allow-from "1.2.3.4;reboot"
