@@ -97,7 +97,7 @@ func (s *Store) Update(fn func(db *model.DB) error) error {
 // AddEvent appends to the capped event log.
 func (s *Store) AddEvent(level, subject, msg string) {
 	_ = s.Update(func(db *model.DB) error {
-		db.Events = append(db.Events, model.Event{Time: time.Now(), Level: level, Subject: subject, Message: msg})
+		db.Events = append(db.Events, model.Event{Time: time.Now(), Level: level, Subject: model.Clip(subject), Message: model.Clip(msg)})
 		if n := len(db.Events); n > maxEvents {
 			db.Events = append([]model.Event(nil), db.Events[n-maxEvents:]...)
 		}

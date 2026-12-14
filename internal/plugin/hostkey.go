@@ -26,7 +26,7 @@ func RecordExec(ctx context.Context, host, command, detail string, exit int, too
 	c := model.APICall{Time: time.Now().Add(-took), Method: "SSH", Host: host, Path: command, Detail: detail, Proto: "ssh", Exit: exit,
 		Failed: exit != 0, Millis: took.Milliseconds()}
 	if err != nil {
-		c.Error = err.Error()
+		c.Error = model.Clip(err.Error())
 	}
 	t.add(c)
 }

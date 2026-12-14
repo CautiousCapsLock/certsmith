@@ -73,7 +73,7 @@ func (e *Engine) CheckPersist(ctx context.Context, id string) (*model.PersistSta
 	st := &model.PersistState{CheckedAt: time.Now()}
 	recs, err := checker.CheckPersist(cctx, req)
 	if err != nil {
-		st.Error = err.Error()
+		st.Error = model.Clip(err.Error())
 	}
 	st.Records = recs
 	e.updateCert(id, func(c *model.Certificate) { c.Persist = st })
