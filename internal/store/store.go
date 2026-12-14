@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/CautiousCapsLock/certsmith/internal/model"
 )
@@ -110,8 +111,27 @@ func (s *Store) AddAudit(e model.AuditEntry) {
 	if e.Time.IsZero() {
 		e.Time = time.Now()
 	}
+	e.User, e.Subject, e.Detail = clipAudit(e.User), clipAudit(e.Subject), clipAudit(e.Detail)
 	_ = s.Update(func(db *model.DB) error {
 		db.Audit = append(db.Audit, e)
+		// Sign-in failures come from anyone who can reach the page: they get a share of their own, so
+		// they can never push the record of what administrators did out of the log.
+		if isSigninFailure(e) {
+			n := 0
+			for _, a := range db.Audit {
+				if isSigninFailure(a) {
+					n++
+				}
+			}
+			if n > maxSigninFailures {
+				for i, a := range db.Audit {
+					if isSigninFailure(a) {
+						db.Audit = append(db.Audit[:i], db.Audit[i+1:]...)
+						break
+					}
+				}
+			}
+		}
 		if n := len(db.Audit); n > maxAudit {
 			db.Audit = append([]model.AuditEntry(nil), db.Audit[n-maxAudit:]...)
 		}
@@ -155,4 +175,24 @@ func NewID() string {
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// maxSigninFailures is how many refused sign-ins the audit log keeps, out of maxAudit entries.
+const maxSigninFailures = 300
+
+func isSigninFailure(e model.AuditEntry) bool {
+	return e.Action == "signin.failed" || e.Action == "signin.blocked"
+}
+
+// clipAudit keeps one field of an audit entry to a few hundred bytes.
+func clipAudit(s string) string {
+	const most = 300
+	if len(s) <= most {
+		return s
+	}
+	cut := most
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
