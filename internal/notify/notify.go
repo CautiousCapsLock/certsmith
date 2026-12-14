@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
+	neturl "net/url"
 	"strings"
 	"time"
 
@@ -44,15 +45,17 @@ func Configured(s model.Settings) bool { return s.SMTP.Enabled || s.WebhookURL !
 
 func sendWebhook(ctx context.Context, url string, m Message) error {
 	// "text" works for Slack/Mattermost/Teams-style incoming webhooks.
-	body, _ := json.Marshal(map[string]string{"text": m.Subject + "\n" + m.Body, "subject": m.Subject, "body": m.Body})
+	// In "text", <, > and & are escaped as Slack asks, so device text in an alert cannot become a link
+	// or a mention such as <!channel>.
+	body, _ := json.Marshal(map[string]string{"text": slackEscape(m.Subject + "\n" + m.Body), "subject": m.Subject, "body": m.Body})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("the webhook URL is not valid") // the URL may hold a token: never in an error
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
-		return err
+		return WithoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
@@ -119,4 +122,22 @@ func sendMail(c model.SMTP, password string, m Message) error {
 		return err
 	}
 	return cl.Quit()
+}
+
+func slackEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+}
+
+// WithoutURL is a request error with its URL left out, since a webhook URL often holds its token:
+// the operation, the host and the cause stay.
+func WithoutURL(err error) error {
+	var ue *neturl.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	host := ""
+	if u, perr := neturl.Parse(ue.URL); perr == nil {
+		host = u.Host
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, host, ue.Err)
 }

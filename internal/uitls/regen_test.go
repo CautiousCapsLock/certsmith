@@ -192,3 +192,26 @@ func selfSigned(t *testing.T, org string, notAfter time.Time) (certPEM, keyPEM [
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), key
 }
+
+// Two regenerations at once (the page and the automatic renewal) always leave a key that matches the
+// certificate. Security audit 2026-12-14.
+func TestConcurrentRegenerationsLeaveAMatchingPair(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := New(dir); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 20; round++ {
+		done := make(chan error, 4)
+		for i := 0; i < 4; i++ {
+			go func() { done <- Regenerate(dir) }()
+		}
+		for i := 0; i < 4; i++ {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tls.LoadX509KeyPair(filepath.Join(dir, CertFile), filepath.Join(dir, KeyFile)); err != nil {
+			t.Fatalf("round %d: the certificate and key do not match: %v", round, err)
+		}
+	}
+}

@@ -398,3 +398,13 @@ func TestASavedSecretDoesNotFollowAChangedAddress(t *testing.T) {
 		t.Fatal("the password was kept for a server it was not saved for")
 	}
 }
+
+// A deleted user's request that is still on its way cannot create or delete users: createUser and
+// deleteUser check, in the same update as the change, that the user making it still exists.
+// Security audit 2026-12-14.
+func TestUserExistsIgnoresCase(t *testing.T) {
+	db := &model.DB{Users: []model.User{{Name: "alice"}, {Name: "bob"}}}
+	if !userExists(db, "Alice") || userExists(db, "mallory") {
+		t.Fatal("userExists")
+	}
+}
