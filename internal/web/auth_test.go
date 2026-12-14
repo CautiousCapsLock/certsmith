@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -776,5 +777,57 @@ func TestSessionCookieIsSecureBehindATrustedTLSProxy(t *testing.T) {
 	_ = ws.St.Update(func(db *model.DB) error { db.Settings.TrustedProxies = []string{"127.0.0.1"}; return nil })
 	if !secure() {
 		t.Error("X-Forwarded-Proto: https from a trusted proxy must mark the cookie Secure")
+	}
+}
+
+// Guesses sent all at once cannot each pass the limit before any is recorded: the check and the count
+// are one step. Security audit 2026-12-14.
+func TestTheSigninLimitHoldsForGuessesSentAtOnce(t *testing.T) {
+	l := newLimiter()
+	var mu sync.Mutex
+	let := 0
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !l.blocked("ip:x", "user:admin") {
+				mu.Lock()
+				let++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if let > maxFailures {
+		t.Errorf("%d attempts let through at once, limit %d", let, maxFailures)
+	}
+	// ordinary use that succeeds never adds up to a lockout
+	l2 := newLimiter()
+	for i := 0; i < 3*maxFailures; i++ {
+		if l2.blocked("ip:y", "user:bob") {
+			t.Fatalf("blocked after %d successful attempts", i)
+		}
+		l2.done("ip:y", "user:bob")
+	}
+}
+
+// A username no account can have is kept as one fixed text, in the audit log and in the limiter.
+func TestOverlongUsernamesAreNotStored(t *testing.T) {
+	srv, ws := newTestServer(t)
+	setupAndLogin(t, srv)
+	huge := strings.Repeat("a", 100_000)
+	loginAs(t, srv, huge, "nope")
+	for _, a := range ws.St.Snapshot().Audit {
+		if a.Action == "signin.failed" && (strings.Contains(a.Subject, "aaaa") || len(a.Subject) > 100) {
+			t.Fatalf("stored a %d-byte username", len(a.Subject))
+		}
+	}
+	if auditName("Admin") != "admin" || auditName(huge) != "(not a valid username)" {
+		t.Error("auditName")
+	}
+	// setup, once done, refuses before any password is hashed
+	if code, _, _ := call(t, newClient(), "POST", srv.URL+"/api/setup", creds("other", "a long enough password 1"), false, nil); code != 409 {
+		t.Errorf("setup after setup: %d", code)
 	}
 }
