@@ -278,7 +278,7 @@ func (h *sshHost) describe(ctx context.Context, b binding, why string) linuxRow 
 			set(err.Error())
 			continue
 		}
-		r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real), " "), "(root) cat -- "+real, asRule(as, "tee -- "+real))
+		r.Rules = append(r.Rules, "(root) stat -c %f/%u/%U -- "+strings.Join(ancestors(real), " "), asRule(as, "cat -- "+real), asRule(as, "tee -- "+real))
 		if strings.HasPrefix(as, "#") {
 			where := real
 			if create {

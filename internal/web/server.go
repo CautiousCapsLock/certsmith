@@ -182,12 +182,18 @@ func mask(d plugin.Descriptor, cfg map[string]string) map[string]string {
 
 // merge builds the config to store from the submitted one: placeholders keep the
 // previously stored (sealed) value, new secret values are sealed.
-func (s *Server) merge(d plugin.Descriptor, in, old map[string]string) map[string]string {
+func (s *Server) merge(d plugin.Descriptor, in, old map[string]string) (map[string]string, error) {
 	sec := d.SecretKeys()
+	moved := movedDestination(d, in, old)
 	out := map[string]string{}
 	for k, v := range in {
 		if sec[k] {
 			if v == secret.Mask {
+				// A stored secret goes only where it went before: otherwise a changed address
+				// would send it to a server of the caller's choosing.
+				if moved != "" && old[k] != "" {
+					return nil, fmt.Errorf("the %s changed, so type the saved secrets again", moved)
+				}
 				v = old[k]
 			} else {
 				v = s.Box.Seal(v)
@@ -195,7 +201,45 @@ func (s *Server) merge(d plugin.Descriptor, in, old map[string]string) map[strin
 		}
 		out[k] = v
 	}
-	return out
+	return out, nil
+}
+
+// isDestination tells whether a form field says where secrets are sent: an address, a port or a URL.
+// Plugin fields are lower case (host, url); DNS fields are lego's variables. The account name is not
+// one: a new name goes to the same server, and a saved login keeps its password when it is renamed.
+func isDestination(key string) bool {
+	switch key {
+	case "host", "port", "url", "provider":
+		return true
+	}
+	if key != strings.ToUpper(key) {
+		return false
+	}
+	for _, part := range []string{"URL", "HOST", "ENDPOINT", "SERVER", "NAMESERVER", "PORT"} {
+		if strings.Contains(key, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// movedDestination names the first destination field whose value differs from the stored one, with
+// the form's defaults applied to both. "" when nothing was stored or nothing moved.
+func movedDestination(d plugin.Descriptor, in, old map[string]string) string {
+	if old == nil {
+		return ""
+	}
+	before, err := d.Validate(old)
+	if err != nil {
+		before = old
+	}
+	sec := d.SecretKeys()
+	for _, f := range d.Fields {
+		if !sec[f.Key] && isDestination(f.Key) && strings.TrimSpace(in[f.Key]) != strings.TrimSpace(before[f.Key]) {
+			return strings.ToLower(f.Label)
+		}
+	}
+	return ""
 }
 
 // sameConfig compares two plugin configurations, treating a missing key and an empty
@@ -695,6 +739,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	err := s.St.Update(func(db *model.DB) error {
 		if in.SMTP.Password == secret.Mask {
 			in.SMTP.Password = db.Settings.SMTP.Password
+			if !sameMailServer(in.SMTP, db.Settings.SMTP) && in.SMTP.Password != "" {
+				if in.SMTP.Enabled {
+					return errMailServerMoved
+				}
+				in.SMTP.Password = "" // email turned off: the password is not kept for a server it was not saved for
+			}
 		} else {
 			in.SMTP.Password = s.Box.Seal(in.SMTP.Password)
 		}
@@ -703,6 +753,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		db.Settings = in
 		return nil
 	})
+	if errors.Is(err, errMailServerMoved) {
+		fail(w, 400, err.Error())
+		return
+	}
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -716,6 +770,21 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+var errMailServerMoved = errors.New("the mail server, port or security changed, so type the password again")
+
+// sameMailServer tells whether the stored mail password may be used with the submitted settings:
+// only with the server, port and security it was saved for.
+func sameMailServer(a, b model.SMTP) bool {
+	port := func(p int) int {
+		if p == 0 {
+			return 587
+		}
+		return p
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Host), strings.TrimSpace(b.Host)) && port(a.Port) == port(b.Port) &&
+		a.Security == b.Security
+}
+
 func clamp(v, lo, hi int) int { return min(max(v, lo), hi) }
 
 func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) {
@@ -725,7 +794,12 @@ func (s *Server) testAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	// use the submitted form values, falling back to the stored password
 	if in.SMTP.Password == secret.Mask || in.SMTP.Password == "" {
-		in.SMTP.Password = s.St.Snapshot().Settings.SMTP.Password
+		stored := s.St.Snapshot().Settings.SMTP
+		if !sameMailServer(in.SMTP, stored) && stored.Password != "" {
+			fail(w, 400, errMailServerMoved.Error())
+			return
+		}
+		in.SMTP.Password = stored.Password
 	} else {
 		in.SMTP.Password = s.Box.Seal(in.SMTP.Password)
 	}
@@ -789,7 +863,11 @@ func (s *Server) saveDNS(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if in.Kind != "" {
-			in.Config = s.merge(p.Descriptor(), cfg, old)
+			merged, err := s.merge(p.Descriptor(), cfg, old)
+			if err != nil {
+				return err
+			}
+			in.Config = merged
 		} else {
 			in.Config = nil
 		}
@@ -981,7 +1059,12 @@ func (s *Server) testDNS(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 	defer cancel()
-	steps, err := s.Eng.TestDNS(ctx, kind, s.merge(p.Descriptor(), cfg, old), in.Domain, time.Duration(clamp(in.HoldSeconds, 0, 120))*time.Second)
+	merged, err := s.merge(p.Descriptor(), cfg, old)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	steps, err := s.Eng.TestDNS(ctx, kind, merged, in.Domain, time.Duration(clamp(in.HoldSeconds, 0, 120))*time.Second)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -1237,7 +1320,10 @@ func (s *Server) saveTarget(w http.ResponseWriter, r *http.Request) {
 				cfg[k] = ""
 			}
 		}
-		merged := s.merge(p.Descriptor(), cfg, old)
+		merged, err := s.merge(p.Descriptor(), cfg, old)
+		if err != nil {
+			return err
+		}
 		if idx >= 0 {
 			t := &db.Targets[idx]
 			// the form fills in each field's default; apply the same defaults to what was stored,
@@ -1357,7 +1443,11 @@ func (s *Server) discoverTarget(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	stored := s.merge(p.Descriptor(), cfg, old)
+	stored, err := s.merge(p.Descriptor(), cfg, old)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	res, calls, err := s.Eng.DiscoverTarget(r.Context(), in.ID, in.Kind, stored, trusted)
 	if err != nil {
 		// a device whose certificate cannot be verified: send its details so the dialog can ask, as for a test
@@ -1403,7 +1493,11 @@ func (s *Server) testTarget(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	stored := s.merge(p.Descriptor(), cfg, old)
+	stored, err := s.merge(p.Descriptor(), cfg, old)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	msg, calls, err := s.Eng.TestTargetCalls(r.Context(), in.ID, in.Kind, stored, trusted)
 	if err != nil {
 		// A device with a certificate we cannot verify (a FortiGate before it has a real

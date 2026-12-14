@@ -59,6 +59,40 @@ func TestCuratedProvidersBuildFromTheirForm(t *testing.T) {
 	}
 }
 
+// The free-form provider must not read server files (lego's _FILE variables), run a program (the
+// exec provider) or set variables that steer the process. Security audit 2026-12-14.
+func TestLegoProviderRefusesFilesProgramsAndProcessVariables(t *testing.T) {
+	refused := []map[string]string{
+		{"provider": "cloudflare", "env": "CLOUDFLARE_DNS_API_TOKEN_FILE=/var/lib/certsmith/master.key"},
+		{"provider": "cloudflare", "env": "cloudflare_dns_api_token_file=/etc/shadow"},
+		{"provider": "exec", "env": "EXEC_PATH=/bin/sh"},
+		{"provider": " Exec ", "env": "EXEC_PATH=/bin/sh"},
+		{"provider": "manual", "env": "X=1"},
+		{"provider": "cloudflare", "env": "LD_PRELOAD=/tmp/x.so"},
+		{"provider": "cloudflare", "env": "CERTSMITH_MASTER_KEY=00"},
+		{"provider": "cloudflare", "env": "HTTPS_PROXY=http://example.invalid"},
+		{"provider": "cloudflare", "env": "BAD NAME=1"},
+		{"provider": "cloudflare", "env": "GODEBUG=x509ignoreCN=0"},
+	}
+	for _, cfg := range refused {
+		if _, err := (legoProvider{}).Solver(cfg); err == nil {
+			t.Errorf("accepted %v", cfg)
+		}
+	}
+	// an ordinary provider setting still works
+	p, err := (legoProvider{}).Solver(map[string]string{"provider": "cloudflare", "env": "CLOUDFLARE_DNS_API_TOKEN=dummy"})
+	if err != nil || p == nil {
+		t.Fatalf("an ordinary lego provider was refused: %v", err)
+	}
+	// GoDaddy's own variables start with GO, and must still be accepted
+	if err := checkLegoEnvName("GODADDY_API_KEY"); err != nil {
+		t.Errorf("GODADDY_API_KEY refused: %v", err)
+	}
+	if _, set := os.LookupEnv("CLOUDFLARE_DNS_API_TOKEN"); set {
+		t.Error("the token was left in the environment")
+	}
+}
+
 func TestMissingRequiredFieldIsRejectedByFormValidation(t *testing.T) {
 	d := simpleProviders[0].Descriptor()
 	if _, err := d.Validate(map[string]string{}); err == nil {

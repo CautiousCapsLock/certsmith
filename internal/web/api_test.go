@@ -9,6 +9,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/CautiousCapsLock/certsmith/internal/model"
+	"github.com/CautiousCapsLock/certsmith/internal/secret"
 
 	_ "github.com/CautiousCapsLock/certsmith/internal/dns" // register the DNS provider plugins, as main does
 	_ "github.com/CautiousCapsLock/certsmith/internal/targets"
@@ -337,5 +338,63 @@ func TestAPlainHostNameWithDNSCredentialsIsAccepted(t *testing.T) {
 		"name": "plain", "domains": []string{"fw.example.com"}, "dns_id": made.ID, "key_type": "rsa2048", "enabled": false}, false, nil)
 	if code != 200 {
 		t.Fatalf("a plain host name validated by DNS must be accepted whatever port 80 does: %d %s", code, body)
+	}
+}
+
+// A saved secret is only sent where it was saved for: a changed address with the secret left masked
+// must not send it to a server of the caller's choosing. Security audit 2026-12-14.
+func TestASavedSecretDoesNotFollowAChangedAddress(t *testing.T) {
+	srv, ws := newTestServer(t)
+	c := setupAndLogin(t, srv)
+	_ = ws.St.Update(func(db *model.DB) error {
+		db.Certificates = append(db.Certificates, model.Certificate{ID: "c1", Name: "c", Domains: []string{"a.example"}, Enabled: true})
+		db.Targets = append(db.Targets, model.Target{ID: "t1", Name: "hook", Kind: "webhook", CertID: "c1", Enabled: true,
+			Config: map[string]string{"url": "https://hooks.example/deploy", "auth_header": ws.Box.Seal("Bearer saved"), "include_key": "false"}})
+		db.Settings.SMTP = model.SMTP{Enabled: true, Host: "mail.example", Port: 587, Security: "starttls",
+			Username: "certs", Password: ws.Box.Seal("mail secret"), From: "certs@example", To: []string{"ops@example"}}
+		return nil
+	})
+	target := func(url string) map[string]any {
+		return map[string]any{"name": "hook", "kind": "webhook", "cert_id": "c1", "enabled": true,
+			"config": map[string]string{"url": url, "auth_header": secret.Mask, "include_key": "false"}}
+	}
+	if code, body, _ := call(t, c, "PUT", srv.URL+"/api/targets/t1", target("https://elsewhere.example/x"), false, nil); code != 400 || !strings.Contains(body, "type the saved secrets again") {
+		t.Fatalf("saving a new URL with the masked secret: %d %s", code, body)
+	}
+	if code, body, _ := call(t, c, "POST", srv.URL+"/api/test-target", map[string]any{"id": "t1", "kind": "webhook",
+		"config": map[string]string{"url": "https://elsewhere.example/x", "auth_header": secret.Mask}}, false, nil); code != 400 || !strings.Contains(body, "type the saved secrets again") {
+		t.Fatalf("testing a new URL with the masked secret: %d %s", code, body)
+	}
+	if code, body, _ := call(t, c, "PUT", srv.URL+"/api/targets/t1", target("https://hooks.example/deploy"), false, nil); code != 200 {
+		t.Fatalf("an unchanged URL keeps its secret: %d %s", code, body)
+	}
+	var kept string
+	ws.St.View(func(db *model.DB) { kept = db.Targets[0].Config["auth_header"] })
+	if open, err := ws.Box.Unseal(kept); err != nil || open != "Bearer saved" {
+		t.Fatalf("the saved secret was not kept: %q %v", open, err)
+	}
+
+	// the stored mail password, likewise
+	st := getState(t, c, srv.URL).DB.Settings
+	st.SMTP.Host = "mail.attacker.example"
+	if code, body, _ := call(t, c, "POST", srv.URL+"/api/settings/test-alert", st, false, nil); code != 400 || !strings.Contains(body, "type the password again") {
+		t.Fatalf("test alert to a new mail server with the stored password: %d %s", code, body)
+	}
+	if code, body, _ := call(t, c, "PUT", srv.URL+"/api/settings", st, false, nil); code != 400 || !strings.Contains(body, "type the password again") {
+		t.Fatalf("saving a new mail server with the stored password: %d %s", code, body)
+	}
+	st.SMTP.Security = "none"
+	st.SMTP.Host = "mail.example"
+	if code, body, _ := call(t, c, "PUT", srv.URL+"/api/settings", st, false, nil); code != 400 {
+		t.Fatalf("switching the stored password to an unencrypted connection: %d %s", code, body)
+	}
+	// turning email off with a changed server is allowed, and the password is not kept for it
+	st.SMTP.Enabled = false
+	st.SMTP.Host = "mail.attacker.example"
+	if code, body, _ := call(t, c, "PUT", srv.URL+"/api/settings", st, false, nil); code != 200 {
+		t.Fatalf("turning email off: %d %s", code, body)
+	}
+	if ws.St.Snapshot().Settings.SMTP.Password != "" {
+		t.Fatal("the password was kept for a server it was not saved for")
 	}
 }

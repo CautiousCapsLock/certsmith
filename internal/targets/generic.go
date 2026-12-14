@@ -173,16 +173,19 @@ func (filesTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugin.
 		if err != nil {
 			return "", err
 		}
+		// on the open file, not by name: in a shared folder the name could be swapped for a link
+		// between closing and changing the mode (the umask may have narrowed it)
+		if err := f.Chmod(d.mode); err != nil {
+			f.Close()
+			_ = os.Remove(tmp)
+			return "", err
+		}
 		if _, err := f.Write(d.data); err != nil {
 			f.Close()
 			_ = os.Remove(tmp)
 			return "", err
 		}
 		if err := f.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return "", err
-		}
-		if err := os.Chmod(tmp, d.mode); err != nil { // the umask may have narrowed it
 			_ = os.Remove(tmp)
 			return "", err
 		}

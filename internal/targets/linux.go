@@ -379,9 +379,10 @@ func creator(p string, dirs []fileStat) (string, error) {
 	return writer(p, append([]fileStat{{mode: 0o100600, uid: dirs[0].uid, owner: dirs[0].owner}}, dirs...))
 }
 
-// newMode is the mode a created file gets: a private key, or a keystore that holds one, is for its owner alone.
+// newMode is the mode a created file gets: a private key, a keystore, or a certificate file that also holds
+// the key (no separate key file), is for its owner alone.
 func newMode(b binding, p string) string {
-	if p == b.Key || p == b.Keystore {
+	if p == b.Key || p == b.Keystore || (p == b.Cert && b.Key == "") {
 		return "600"
 	}
 	return "644"
@@ -400,7 +401,9 @@ func (s *sshHost) putFile(ctx context.Context, p, as string, data []byte) error 
 	if _, err := s.priv(ctx, as, data, "tee", "--", p); err != nil {
 		return fmt.Errorf("write %s: %w", p, err)
 	}
-	got, err := s.priv(ctx, "", nil, "cat", "--", p)
+	// read back as the account that wrote it: the path is in that account's hands, so root reading it
+	// could be pointed at a file the account may not read
+	got, err := s.priv(ctx, as, nil, "cat", "--", p)
 	if err != nil {
 		return fmt.Errorf("check %s: %w", p, err)
 	}
@@ -467,7 +470,7 @@ func (linuxTarget) Deploy(ctx context.Context, cfg map[string]string, b *plugin.
 			c := &change{path: p, as: as, new: want[p]}
 			if create {
 				c.create = newMode(x, p)
-			} else if c.old, err = h.priv(ctx, "", nil, "cat", "--", p); err != nil {
+			} else if c.old, err = h.priv(ctx, as, nil, "cat", "--", p); err != nil { // as its writer: see putFile
 				return "", fmt.Errorf("read %s: %w", p, err)
 			}
 			seen[p] = c
