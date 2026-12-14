@@ -251,7 +251,9 @@ func TestLinuxFilesOfAnOwnerTheHostDoesNotKnowAreWrittenAsThatOwner(t *testing.T
 		t.Fatal("the files do not hold the certificate")
 	}
 	ran := f.read("setpriv")
-	for _, want := range []string{"--reuid=10001 --regid=10001 --clear-groups -- tee -- " + x.Cert, "--reuid=10001 --regid=10001 --clear-groups -- install -m 600 /dev/null " + x.Key} {
+	// the old contents are read as the owner too, never as root: the path is in the owner's hands (audit 2026-12-14)
+	for _, want := range []string{"--reuid=10001 --regid=10001 --clear-groups -- tee -- " + x.Cert, "--reuid=10001 --regid=10001 --clear-groups -- install -m 600 /dev/null " + x.Key,
+		"--reuid=10001 --regid=10001 --clear-groups -- cat -- " + x.Cert} {
 		if !strings.Contains(ran, want) {
 			t.Errorf("not run through setpriv: %q in\n%s", want, ran)
 		}
@@ -276,6 +278,21 @@ func TestLinuxFilesOfAnOwnerTheHostDoesNotKnowAreWrittenAsThatOwner(t *testing.T
 	for _, want := range []string{"(root) NOPASSWD: " + f.dir + "/bin/setpriv --reuid=10001 --regid=10001 --clear-groups -- tee -- " + x.Cert, "/bin/stat -c %g -- " + x.Cert} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("no rule %q in\n%s", want, rules)
+		}
+	}
+}
+
+// A certificate file that also holds the private key (no separate key file) is created for its owner
+// alone, like a key file. Security audit 2026-12-14.
+func TestACombinedCertificateAndKeyFileIsCreatedPrivate(t *testing.T) {
+	combined := binding{Cert: "/srv/app/tls.pem"}
+	if m := newMode(combined, combined.Cert); m != "600" {
+		t.Errorf("combined file: mode %s", m)
+	}
+	split := binding{Cert: "/srv/app/tls.crt", Key: "/srv/app/tls.key", Chain: "/srv/app/chain.pem"}
+	for p, want := range map[string]string{split.Cert: "644", split.Key: "600", split.Chain: "644"} {
+		if m := newMode(split, p); m != want {
+			t.Errorf("%s: mode %s, want %s", p, m, want)
 		}
 	}
 }

@@ -68,7 +68,7 @@ func (legoProvider) Descriptor() plugin.Descriptor {
 			{Key: "provider", Label: "Provider code", Type: "text", Required: true,
 				Help: "For example hostinger, infomaniak, selectel, yandex360."},
 			{Key: "env", Label: "Environment variables", Type: "textarea", Required: true, Secret: true,
-				Help: "One KEY=VALUE per line, exactly as the lego docs list them."},
+				Help: "One KEY=VALUE per line, exactly as the lego docs list them. Give each value itself: variables ending in _FILE, which read a file on this server, are not accepted, nor are the exec and manual providers."},
 		},
 	}
 }
@@ -84,10 +84,48 @@ func (legoProvider) Solver(cfg map[string]string) (challenge.Provider, error) {
 		if !ok {
 			return nil, fmt.Errorf("bad environment line %q (want KEY=VALUE)", line)
 		}
-		env[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		k = strings.TrimSpace(k)
+		if err := checkLegoEnvName(k); err != nil {
+			return nil, err
+		}
+		env[k] = strings.TrimSpace(v)
 	}
 	code := strings.TrimSpace(cfg["provider"])
+	if refusedLegoCodes[strings.ToLower(code)] {
+		return nil, fmt.Errorf("the provider code %q is not offered: it runs a program or waits for a person instead of calling a DNS API", code)
+	}
 	return withEnv(env, func() (challenge.Provider, error) { return dns.NewDNSChallengeProviderByName(code) })
+}
+
+// refusedLegoCodes are lego providers that are not DNS APIs: "exec" runs a program on this server,
+// which local commands being off must rule out, and "manual" waits for someone at a terminal.
+var refusedLegoCodes = map[string]bool{"exec": true, "manual": true}
+
+// checkLegoEnvName keeps the free-form variables to what a lego provider reads. lego reads a
+// variable ending in _FILE as the path of a file holding the value, which would send a server file,
+// such as the master key, to the provider's API; and the variables are set in the whole process, so
+// names that steer the process or its children are refused too.
+func checkLegoEnvName(k string) error {
+	ok := k != ""
+	for _, r := range k {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			ok = false
+		}
+	}
+	if !ok {
+		return fmt.Errorf("bad environment variable name %q (want capital letters, digits and _)", k)
+	}
+	upper := strings.ToUpper(k)
+	switch {
+	case strings.HasSuffix(upper, "_FILE"):
+		return fmt.Errorf("%s: variables ending in _FILE read a file on this server, so they are not accepted; give the value itself", k)
+	case strings.HasPrefix(upper, "CERTSMITH_"), strings.HasPrefix(upper, "LD_"),
+		strings.HasPrefix(upper, "SSL_"), strings.HasSuffix(upper, "_PROXY"),
+		upper == "PATH", upper == "HOME", upper == "TMPDIR", upper == "SHELL", upper == "USER",
+		upper == "GODEBUG", upper == "GOGC", upper == "GOMAXPROCS", upper == "GOMEMLIMIT", upper == "GOTRACEBACK":
+		return fmt.Errorf("%s is not a DNS provider setting, so it is not accepted", k)
+	}
+	return nil
 }
 
 // envMu serialises the temporary environment changes lego providers require:
