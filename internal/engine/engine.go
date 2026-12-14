@@ -553,7 +553,7 @@ func (e *Engine) issue(ctx context.Context, id string) error {
 		e.Log.Error("issue failed", "cert", c.Name, "err", err)
 		logLine(lw, "FAILED: %v", err)
 		msg := withHint(err)
-		e.updateCert(id, func(c *model.Certificate) { c.LastError = msg })
+		e.updateCert(id, func(c *model.Certificate) { c.LastError = model.Clip(msg) })
 		e.St.AddEvent("error", c.Name, "issuance failed: "+err.Error())
 		return err
 	}
@@ -748,7 +748,7 @@ func (e *Engine) deploy(ctx context.Context, id string) error {
 	e.updateTarget(id, func(t *model.Target) { t.LastAttempt = time.Now() })
 	fail := func(err error) error {
 		e.Log.Error("deploy failed", "target", t.Name, "err", err)
-		e.updateTarget(id, func(t *model.Target) { t.LastError = err.Error() })
+		e.updateTarget(id, func(t *model.Target) { t.LastError = model.Clip(err.Error()) })
 		e.St.AddEvent("error", t.Name, "deployment failed: "+err.Error())
 		return err
 	}
@@ -781,7 +781,7 @@ func (e *Engine) deploy(ctx context.Context, id string) error {
 	}
 	fp := sha256.Sum256(b.Leaf.Raw)
 	e.updateTarget(id, func(t *model.Target) {
-		t.DeployedSerial, t.DeployedAt, t.LastError, t.Message = b.Serial, time.Now(), "", msg
+		t.DeployedSerial, t.DeployedAt, t.LastError, t.Message = b.Serial, time.Now(), "", model.Clip(msg)
 		t.DeployedSHA256 = hex.EncodeToString(fp[:])
 		t.AutoDeploy = true // proven to work once: from now on renewals go out by themselves
 	})

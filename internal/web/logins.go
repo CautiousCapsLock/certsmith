@@ -71,7 +71,11 @@ func (s *Server) saveLogin(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		l := model.Login{ID: id, Name: in.Name, Config: s.merge(d, cfg, old)}
+		merged, err := s.merge(d, cfg, old)
+		if err != nil {
+			return err
+		}
+		l := model.Login{ID: id, Name: in.Name, Config: merged}
 		if i >= 0 {
 			db.Logins[i] = l
 			return nil

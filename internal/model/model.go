@@ -1,7 +1,10 @@
 // Package model holds the persisted data types shared by every other package.
 package model
 
-import "time"
+import (
+	"time"
+	"unicode/utf8"
+)
 
 const (
 	DirProduction = "production"
@@ -352,4 +355,20 @@ func KeepOnDeviceOrDefault(n int) int {
 		return DefaultKeepOnDevice
 	}
 	return n
+}
+
+// MaxText is the most of a device's or server's message that is kept in the database, an event or an
+// alert. A device that answers with megabytes must not grow the database by megabytes on every retry.
+const MaxText = 2000
+
+// Clip shortens text to MaxText bytes, at a character boundary, and says that it did.
+func Clip(s string) string {
+	if len(s) <= MaxText {
+		return s
+	}
+	cut := MaxText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + " … (cut short)"
 }

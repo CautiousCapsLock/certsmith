@@ -266,20 +266,31 @@ func (w *watchedBuffer) Write(p []byte) (int, error) {
 
 func (w *watchedBuffer) text() string { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.String() }
 
+// limitedBuffer keeps a command's output up to maxOutput. The buffer is a named field, not embedded:
+// embedded, its ReadFrom would be promoted, and io.Copy (which the ssh package uses) would call it and
+// read without limit past this Write.
 type limitedBuffer struct {
-	bytes.Buffer
+	buf  bytes.Buffer
 	over bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > maxOutput {
+	if b.buf.Len()+len(p) > maxOutput {
 		b.over = true
 		return len(p), nil
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
+func (b *limitedBuffer) Len() int       { return b.buf.Len() }
+func (b *limitedBuffer) Bytes() []byte  { return b.buf.Bytes() }
+func (b *limitedBuffer) String() string { return b.buf.String() }
+
 func (s *sshHost) exec(ctx context.Context, line string, askPass bool, stdin []byte) ([]byte, int, error) {
+	// Opening a session and starting the command wait on the server and take no context: a server
+	// that stops answering would hold the engine for good. Closing the connection ends the wait.
+	stopClose := context.AfterFunc(ctx, func() { _ = s.client.Close() })
+	defer stopClose()
 	sess, err := s.client.NewSession()
 	if err != nil {
 		return nil, -1, err

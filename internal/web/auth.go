@@ -171,11 +171,20 @@ func userFrom(r *http.Request) string {
 type limiter struct {
 	mu    sync.Mutex
 	fails map[string][]time.Time
-	noted map[string]time.Time // when a lockout was last written to the audit log, per key
+	// pending are attempts let through and not yet settled. They count against the limit, so that
+	// guesses sent all at once cannot each pass the check before any of them is recorded as failed. An
+	// attempt that ends with neither fail nor reset (a question for the second factor) lapses after
+	// pendingFor.
+	pending map[string][]time.Time
+	noted   map[string]time.Time // when a lockout was last written to the audit log, per key
+	calls   int
 }
 
+// pendingFor is how long an attempt that was let through counts before it lapses on its own.
+const pendingFor = 30 * time.Second
+
 func newLimiter() *limiter {
-	return &limiter{fails: map[string][]time.Time{}, noted: map[string]time.Time{}}
+	return &limiter{fails: map[string][]time.Time{}, pending: map[string][]time.Time{}, noted: map[string]time.Time{}}
 }
 
 // noteDue reports whether a lockout for key should be written to the audit log now: the first
@@ -206,13 +215,65 @@ func (l *limiter) prune(key string) []time.Time {
 	return keep
 }
 
+// livePending drops the lapsed attempts of key and returns the rest.
+func (l *limiter) livePending(key string) []time.Time {
+	cut := time.Now().Add(-pendingFor)
+	var keep []time.Time
+	for _, t := range l.pending[key] {
+		if t.After(cut) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) == 0 {
+		delete(l.pending, key)
+	} else {
+		l.pending[key] = keep
+	}
+	return keep
+}
+
+// settle ends one pending attempt of key.
+func (l *limiter) settle(key string) {
+	if p := l.livePending(key); len(p) > 0 {
+		l.pending[key] = p[1:]
+		if len(p) == 1 {
+			delete(l.pending, key)
+		}
+	}
+}
+
+// sweep forgets every key with nothing left in the window, so the maps do not keep each name an
+// attacker tried until the next restart. Run every so many calls.
+func (l *limiter) sweep() {
+	for k := range l.fails {
+		l.prune(k)
+	}
+	for k := range l.pending {
+		l.livePending(k)
+	}
+	for k, t := range l.noted {
+		if time.Since(t) >= failureWindow {
+			delete(l.noted, k)
+		}
+	}
+}
+
+// blocked tells whether the keys are over the limit. When they are not, the attempt is let through and
+// counted at once, in the same locked step, until fail or reset settles it.
 func (l *limiter) blocked(keys ...string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.calls++; l.calls%256 == 0 {
+		l.sweep()
+	}
 	for _, k := range keys {
-		if len(l.prune(k)) >= maxFailures {
+		if len(l.prune(k))+len(l.livePending(k)) >= maxFailures {
 			return true
 		}
+	}
+	now := time.Now()
+	for _, k := range keys {
+		l.pending[k] = append(l.pending[k], now)
 	}
 	return false
 }
@@ -221,8 +282,19 @@ func (l *limiter) fail(keys ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, k := range keys {
+		l.settle(k)
 		l.prune(k)
 		l.fails[k] = append(l.fails[k], time.Now())
+	}
+}
+
+// done settles an attempt that did not fail but does not clear the failures before it either: a script's
+// sign-in, a confirmed action, or a password that was right and now waits for the second factor.
+func (l *limiter) done(keys ...string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range keys {
+		l.settle(k)
 	}
 }
 
@@ -231,6 +303,7 @@ func (l *limiter) reset(keys ...string) {
 	defer l.mu.Unlock()
 	for _, k := range keys {
 		delete(l.fails, k)
+		l.settle(k)
 	}
 }
 
@@ -239,7 +312,18 @@ func (l *limiter) reset(keys ...string) {
 // targeted account (so guessing at one account cannot lock out the others).
 func (s *Server) limitKeys(r *http.Request, user string) []string {
 	ip, _ := s.clientIP(r)
-	return []string{"ip:" + ip, "user:" + strings.ToLower(user)}
+	return []string{"ip:" + ip, "user:" + auditName(user)}
+}
+
+// auditName is a typed username as the audit log and the limiter keep it: a name that no account can
+// have (too long, or with other characters) is kept as one fixed text, so sign-in attempts cannot fill
+// the log or the server's memory with names of any size.
+func auditName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if !userRe.MatchString(name) {
+		return "(not a valid username)"
+	}
+	return name
 }
 
 // noteBlocked records in the audit log that a sign-in was refused because of the throttle. A lockout
@@ -249,7 +333,7 @@ func (s *Server) noteBlocked(r *http.Request, name string, keys []string) {
 	if !s.lim.noteDue(keys[0]) {
 		return
 	}
-	s.auditAs(r, "", "signin.blocked", strconv.Quote(name), "refused: too many failed attempts from this address or for this account")
+	s.auditAs(r, "", "signin.blocked", strconv.Quote(auditName(name)), "refused: too many failed attempts from this address or for this account")
 }
 
 // ---- middleware ---------------------------------------------------------------------
@@ -336,6 +420,7 @@ func (s *Server) basicUser(r *http.Request) (model.User, bool) {
 	good := bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) == nil
 	if found && good && subtle.ConstantTimeCompare([]byte(u.Name), []byte(name)) == 1 {
 		// a password alone is not enough for a user with two-factor sign-in, or when everyone must use it
+		s.lim.done(keys...)
 		if hasTwoFactor(u) || s.St.Snapshot().Settings.RequireTwoFactor {
 			return model.User{}, false
 		}
@@ -370,6 +455,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Username, Password string }
 	if !decode(w, r, &in) {
+		return
+	}
+	// once set up, say so before the password is hashed: hashing is costly, and anyone can call this
+	if s.hasUsers() {
+		fail(w, http.StatusConflict, "setup already completed")
 		return
 	}
 	name, err := normUser(in.Username)
@@ -433,7 +523,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil || !found {
 		s.lim.fail(keys...)
 		time.Sleep(400 * time.Millisecond)
-		s.auditAs(r, "", "signin.failed", strconv.Quote(name), "")
+		s.auditAs(r, "", "signin.failed", strconv.Quote(auditName(name)), "")
 		fail(w, http.StatusUnauthorized, "incorrect username or password") // never reveal which one
 		return
 	}
@@ -441,6 +531,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if hasTwoFactor(u) {
 		// the password was right; now the second factor. A missing code is a question, not a failure.
 		if strings.TrimSpace(in.Code) == "" {
+			s.lim.done(keys...)
 			failData(w, http.StatusUnauthorized, "enter the code from your authenticator app", map[string]any{"two_factor": true})
 			return
 		}
@@ -448,7 +539,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		if !good {
 			s.lim.fail(keys...)
 			time.Sleep(400 * time.Millisecond)
-			s.auditAs(r, "", "signin.failed", strconv.Quote(name), "wrong two-factor code")
+			s.auditAs(r, "", "signin.failed", strconv.Quote(auditName(name)), "wrong two-factor code")
 			failData(w, http.StatusUnauthorized, "that code is not right", map[string]any{"two_factor": true})
 			return
 		}
@@ -505,6 +596,7 @@ func (s *Server) confirmSelf(w http.ResponseWriter, r *http.Request, password st
 		fail(w, http.StatusForbidden, "your current password is incorrect")
 		return model.User{}, false
 	}
+	s.lim.done(keys...)
 	return me, true
 }
 

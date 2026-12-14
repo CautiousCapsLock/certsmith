@@ -38,7 +38,7 @@ func ProbeAddr(ctx context.Context, addr, expectSerial, expectSHA256 string) mod
 	defer cancel()
 	conn, err := d.DialContext(pctx, "tcp", net.JoinHostPort(host, port))
 	if err != nil {
-		r.Error = err.Error()
+		r.Error = model.Clip(err.Error())
 		return r
 	}
 	defer conn.Close()
