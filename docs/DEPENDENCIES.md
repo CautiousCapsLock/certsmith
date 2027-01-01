@@ -49,9 +49,11 @@ Written 10 October 2026, against CertSmith 0.12.x and Go 1.27.
 A scheduled Claude task runs on the 3rd of each month. For each open Dependabot pull request it regenerates the
 notices (and the committed web bundle, for web packages) when that is all that fails, and merges it once CI is green.
 It leaves a pull request alone, and says so, when a check fails for any other reason, when it is a major version
-(principle 5), or when the notices generator refuses a licence (principle 6). If main then has dependency updates
-that are in no release, and nothing else unreleased, it adds release notes for the next patch version through a pull
-request and tags the release once that is merged. Unreleased features or fixes leave the release to a person. Releases reach an installation only when someone presses *Update now*. It reports what it did by push
+(principle 5), or when the notices generator refuses a licence (principle 6). It then releases whatever main has
+that is in no release, the owner's merged pull requests included, provided CI on main is green. It adds release
+notes for the next patch version through a pull request and tags the release once that is merged. When main already
+carries notes for a newer, untagged version (a bigger release whose notes the owner wrote), it tags that version
+instead. It merges only Dependabot's pull requests; the owner merges their own. Releases reach an installation only when someone presses *Update now*. It reports what it did by push
 notification.
 
 ## Procedure for a routine bump
