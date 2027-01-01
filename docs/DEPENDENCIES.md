@@ -54,9 +54,12 @@ A scheduled Claude task runs on the 3rd of each month and merges every open pull
   them on the pull request's branch. It leaves the pull request for a person, and says why, when the fix would change
   what CertSmith does, when a companion package has no compatible release yet, or when the notices generator refuses
   a licence (principle 6). A merged major version is named in the release notes.
-- **The owner's pull requests** (including those Claude opened on the owner's behalf) are merged when every check
-  passes, they are not drafts, their title does not say "do not merge" or "WIP", and no review thread is open. One that
-  fails or conflicts is reported, not changed.
+- **The owner's pull requests** (including those Claude opened on the owner's behalf). It brings one that is behind
+  main up to date, resolves conflicts that are mechanical (generated files, the web bundle, lock files), and fixes
+  failing checks on its branch without changing what the pull request sets out to do: no removed features, skipped
+  tests or loosened checks. It merges it once every check passes. A draft, a title saying "do not merge" or "WIP", an
+  open review thread or a review asking for changes holds one back; so does a failure or conflict it cannot fix
+  safely, which it explains in a comment on the pull request.
 - **The release.** It releases whatever main has that is in no release, provided CI on main is green: release notes for
   the next patch version through a pull request, then the tag. When main already carries notes for a newer, untagged
   version, it tags that version instead. Releases reach an installation only when someone presses *Update now*.
