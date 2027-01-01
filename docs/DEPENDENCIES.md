@@ -25,8 +25,9 @@ Written 10 October 2026, against CertSmith 0.12.x and Go 1.27.
    smallest bump that clears it.
 4. **A bump is only accepted green.** Formatting, vet, the race-enabled tests, the installer tests, the documentation
    check, the private-address check, `govulncheck`, and the notices check must all pass.
-5. **A major version is a project, not a bump.** It gets a branch, an assessment of what changed, and live testing
-   against real CAs before it merges (see [lego v5](#lego-v5)).
+5. **A major version of lego is a project, not a bump.** It gets a branch, an assessment of what changed, and live
+   testing against real CAs before it merges (see [lego v5](#lego-v5)). Other major versions are merged by the monthly
+   task when they pass CI, as below.
 6. **Every bump leaves the notices current.** `go run ./scripts/notices` regenerates the licence file and fails the
    build when a dependency's licence is not on the allowlist (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC,
    MPL-2.0). A new copyleft or unrecognised licence stops the change until a person decides.
@@ -46,15 +47,21 @@ Written 10 October 2026, against CertSmith 0.12.x and Go 1.27.
 
 ## The monthly release task
 
-A scheduled Claude task runs on the 3rd of each month. For each open Dependabot pull request it regenerates the
-notices (and the committed web bundle, for web packages) when that is all that fails, and merges it once CI is green.
-It leaves a pull request alone, and says so, when a check fails for any other reason, when it is a major version
-(principle 5), or when the notices generator refuses a licence (principle 6). It then releases whatever main has
-that is in no release, the owner's merged pull requests included, provided CI on main is green. It adds release
-notes for the next patch version through a pull request and tags the release once that is merged. When main already
-carries notes for a newer, untagged version (a bigger release whose notes the owner wrote), it tags that version
-instead. It merges only Dependabot's pull requests; the owner merges their own. Releases reach an installation only when someone presses *Update now*. It reports what it did by push
-notification.
+A scheduled Claude task runs on the 3rd of each month and merges every open pull request that is ready, then releases.
+
+- **Dependabot pull requests, major versions included.** When only the notices or the committed web bundle are out
+  of date, it regenerates them. When a bump breaks the build, types or tests, it makes the smallest change that fixes
+  them on the pull request's branch. It leaves the pull request for a person, and says why, when the fix would change
+  what CertSmith does, when a companion package has no compatible release yet, or when the notices generator refuses
+  a licence (principle 6). A merged major version is named in the release notes.
+- **The owner's pull requests** (including those Claude opened on the owner's behalf) are merged when every check
+  passes, they are not drafts, their title does not say "do not merge" or "WIP", and no review thread is open. One that
+  fails or conflicts is reported, not changed.
+- **The release.** It releases whatever main has that is in no release, provided CI on main is green: release notes for
+  the next patch version through a pull request, then the tag. When main already carries notes for a newer, untagged
+  version, it tags that version instead. Releases reach an installation only when someone presses *Update now*.
+
+It reports what it did by push notification.
 
 ## Procedure for a routine bump
 
