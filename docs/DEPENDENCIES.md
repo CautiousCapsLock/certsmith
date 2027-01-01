@@ -35,13 +35,24 @@ Written 10 October 2026, against CertSmith 0.12.x and Go 1.27.
 
 | When | What | How |
 |---|---|---|
-| Every Monday | Pull requests for newer direct modules and newer Action versions | Dependabot (`.github/dependabot.yml`), grouped so one weekly pull request carries all direct modules |
+| 1st of the month | Pull requests for newer direct modules, web packages and Action versions | Dependabot (`.github/dependabot.yml`), grouped so one pull request carries all direct modules and one the web packages' minor and patch versions |
+| 3rd of the month, evening | Merge the green Dependabot pull requests and tag a patch release | A scheduled Claude task, below |
 | Every Monday | `govulncheck` against the default branch, even with no commits | `.github/workflows/vulncheck.yml`; a red run is an advisory published since the last release |
 | On every pull request and push | The full gate | `.github/workflows/ci.yml` |
 | Monthly, by hand | Patch-level refresh of indirect modules, and a look at `go list -m -u` | `sh scripts/update-deps.sh apply`, reviewed as one change |
 | Within a month of a Go minor release | Move the `go` line in `go.mod` | After the `.1` patch release, never on the first release |
 | Immediately | A Go patch release that fixes a vulnerability in the standard library | Bump the `go` line and tag a patch release |
 | Before every release | Read the weekly results, run `sh scripts/update-deps.sh check`, confirm `govulncheck` is clean | Part of the release checklist |
+
+## The monthly release task
+
+A scheduled Claude task runs on the 3rd of each month. For each open Dependabot pull request it regenerates the
+notices (and the committed web bundle, for web packages) when that is all that fails, and merges it once CI is green.
+It leaves a pull request alone, and says so, when a check fails for any other reason, when it is a major version
+(principle 5), or when the notices generator refuses a licence (principle 6). If main then has dependency updates
+that are in no release, and nothing else unreleased, it adds release notes for the next patch version through a pull
+request and tags the release once that is merged. Unreleased features or fixes leave the release to a person. Releases reach an installation only when someone presses *Update now*. It reports what it did by push
+notification.
 
 ## Procedure for a routine bump
 
